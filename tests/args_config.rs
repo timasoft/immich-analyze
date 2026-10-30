@@ -92,6 +92,25 @@ fn openrouter_defaults_to_their_own_host() {
 #[test]
 fn mutually_exclusive_flags_are_rejected() {
     assert!(try_parse(&["--preserve-human", "--disable-ai-wrapper"]).is_err());
+    assert!(try_parse(&["--api", "--monitor"]).is_err());
+    assert!(try_parse(&["--api", "--combined"]).is_err());
+}
+
+#[test]
+fn api_mode_requires_a_token_and_nonzero_concurrency() {
+    assert!(validate_args(&parse(&["--api", "--api-token", ""])).is_err());
+    assert!(
+        validate_args(&parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--max-concurrent",
+            "0",
+        ]))
+        .is_err()
+    );
+    assert!(validate_args(&parse(&["--api", "--api-token", "test-token"])).is_ok());
+    assert!(try_parse(&["--api-bind", "not-an-address"]).is_err());
 }
 
 #[test]
