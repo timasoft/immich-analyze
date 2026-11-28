@@ -423,7 +423,7 @@ async fn build_final_description_looks_up_unknown_existing_text() {
     .await;
 
     assert!(
-        matches!(result, Err(AnalysisError::HttpClientError { .. })),
+        matches!(result, Err(AnalysisError::ImmichConnectionError { .. })),
         "a failed lookup must not silently drop the human text"
     );
 }
@@ -450,5 +450,8 @@ async fn overwrite_policy_none_reports_lookup_failures() {
     )
     .await;
 
-    assert!(matches!(result, Err(AnalysisError::HttpClientError { .. })));
+    assert!(matches!(
+        result,
+        Err(AnalysisError::ImmichConnectionError { .. })
+    ));
 }

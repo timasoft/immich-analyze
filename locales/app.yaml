@@ -250,6 +250,27 @@ error.ai_host_connection_failed:
 error.ai_host_connection_failed_for_asset:
   en: "Failed to connect to AI service host for asset %{asset_id}: %{error}"
   ru: "Не удалось подключиться к ИИ сервису для ассета %{asset_id}: %{error}"
+error.immich_connection_failed:
+  en: "Failed to connect to Immich: %{error}"
+  ru: "Не удалось подключиться к Immich: %{error}"
+error.immich_connection_failed_for_asset:
+  en: "Failed to connect to Immich for asset %{asset_id}: %{error}"
+  ru: "Не удалось подключиться к Immich для ассета %{asset_id}: %{error}"
+immich.key_listing_summary:
+  en: "Immich key #%{key}: %{total} assets listed (%{new} new, %{shared} also visible to an earlier key)"
+  ru: "Ключ Immich #%{key}: найдено ассетов: %{total} (новых: %{new}, уже видимых через предыдущий ключ: %{shared})"
+immich.key_listing_failed:
+  en: "Immich key #%{key}: asset listing failed, continuing with the other keys: %{error}"
+  ru: "Ключ Immich #%{key}: не удалось получить список ассетов, продолжаем с другими ключами: %{error}"
+monitor.retry_scheduled:
+  en: "Asset %{asset_id} failed, retry %{attempt}/%{max} in %{delay}s: %{error}"
+  ru: "Ошибка обработки ассета %{asset_id}, повтор %{attempt}/%{max} через %{delay} с: %{error}"
+monitor.retry_started:
+  en: "Retrying asset %{asset_id} (retry %{attempt}/%{max})"
+  ru: "Повторная обработка ассета %{asset_id} (повтор %{attempt}/%{max})"
+monitor.retry_giving_up:
+  en: "Asset %{asset_id} failed %{attempts} times, giving up until restart: %{error}"
+  ru: "Ассет %{asset_id} не обработан после %{attempts} попыток, пропускаем до перезапуска: %{error}"
 error.invalid_config:
   en: "Invalid configuration: %{error}"
   ru: "Некорректная конфигурация: %{error}"

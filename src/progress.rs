@@ -1,3 +1,4 @@
+use log::info;
 use std::time::Instant;
 
 /// Simple textual progress display without external dependencies
@@ -55,22 +56,22 @@ impl Indicator {
             .checked_div(self.current)
             .unwrap_or(0);
         if progress >= 100 {
-            println!(
+            info!(
                 "[{:3}%] {}/{} ({}s)",
                 progress, self.total, self.total, elapsed
             );
-            println!("   {}", self.finish_message);
+            info!("   {}", self.finish_message);
         } else if self.current_message.is_empty() {
-            println!(
+            info!(
                 "[{:3}%] {}/{} ({}s, ETA: {}s)",
                 progress, self.current, self.total, elapsed, eta
             );
         } else {
-            println!(
+            info!(
                 "[{:3}%] {}/{} ({}s, ETA: {}s)",
                 progress, self.current, self.total, elapsed, eta
             );
-            println!("   {}", self.current_message);
+            info!("   {}", self.current_message);
         }
     }
 }

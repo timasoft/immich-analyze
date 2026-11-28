@@ -354,7 +354,7 @@ impl HostManager {
             .lock()
             .expect("unavailable_hosts mutex poisoned")
             .insert(host.to_owned(), Instant::now());
-        println!(
+        warn!(
             "{}",
             rust_i18n::t!("host_manager.host_marked_unavailable", host = host)
         );
@@ -369,7 +369,7 @@ impl HostManager {
             .lock()
             .expect("permanently_unavailable_hosts mutex poisoned")
             .insert(host.to_owned());
-        println!(
+        warn!(
             "{}",
             rust_i18n::t!(
                 "host_manager.host_marked_permanently_unavailable",

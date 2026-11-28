@@ -59,6 +59,12 @@ pub enum AnalysisError {
         asset_id: Option<Uuid>,
         error: String,
     },
+    /// The Immich server could not be reached, or a response body could not be read.
+    #[error("Immich connection error: {error}")]
+    ImmichConnectionError {
+        asset_id: Option<Uuid>,
+        error: String,
+    },
     #[error("Asset not found: {asset_id}")]
     AssetNotFound { asset_id: Uuid },
     #[error("No AI service hosts configured")]
@@ -164,6 +170,17 @@ impl AnalysisError {
                     .to_string()
                 },
             ),
+            Self::ImmichConnectionError { asset_id, error } => asset_id.as_ref().map_or_else(
+                || rust_i18n::t!("error.immich_connection_failed", error = error).to_string(),
+                |asset| {
+                    rust_i18n::t!(
+                        "error.immich_connection_failed_for_asset",
+                        asset_id = asset,
+                        error = error
+                    )
+                    .to_string()
+                },
+            ),
             Self::InvalidConfig { error } => {
                 rust_i18n::t!("error.invalid_config", error = error).to_string()
             }
@@ -216,9 +233,10 @@ impl AnalysisError {
             Self::HttpError { status, .. } => {
                 status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
             }
-            Self::AllHostsUnavailable | Self::AiRequestTimeout | Self::HttpClientError { .. } => {
-                true
-            }
+            Self::AllHostsUnavailable
+            | Self::AiRequestTimeout
+            | Self::HttpClientError { .. }
+            | Self::ImmichConnectionError { .. } => true,
 
             // Non-retryable errors
             Self::EmptyFile { .. }
@@ -259,6 +277,7 @@ impl AnalysisError {
             | Self::AllHostsUnavailable
             | Self::AiRequestTimeout
             | Self::HttpClientError { .. }
+            | Self::ImmichConnectionError { .. }
             | Self::NoHostsConfigured
             | Self::ModelNotFound { .. }
             | Self::ProviderRejected { .. } => false,

@@ -12,6 +12,7 @@ use crate::{
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
+use log::info;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -104,7 +105,6 @@ pub async fn process_assets_concurrently(
             rust_i18n::set_locale(&lang);
             mark_activity();
             let thumbnail_data = match immich_api_provider
-                .clone()
                 .get_thumbnail_bytes(&asset_id, args.thumbnail_size)
                 .await
             {
@@ -175,8 +175,8 @@ pub fn display_results(
     results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
     use_sorting: bool,
 ) {
-    println!("{}", rust_i18n::t!("main.analysis_results"));
-    println!("{}", "-".repeat(31));
+    info!("{}", rust_i18n::t!("main.analysis_results"));
+    info!("{}", "-".repeat(31));
     let mut successful = 0_u32;
     let mut failed = 0_u32;
     let mut skipped = 0_u32;
@@ -211,7 +211,7 @@ pub fn display_results(
         output_lines.sort();
     }
     for line in output_lines {
-        println!("{line}");
+        info!("{line}");
     }
     print_statistics(successful, failed, skipped, blocked);
 }
@@ -268,43 +268,43 @@ fn handle_error_result(asset_id: &str, error: &AnalysisError) -> (&'static str, 
 fn print_statistics(successful: u32, failed: u32, skipped: u32, blocked: u32) {
     #[expect(clippy::arithmetic_side_effects)]
     let total = u64::from(successful) + u64::from(failed) + u64::from(skipped) + u64::from(blocked);
-    println!("{}", rust_i18n::t!("main.statistics"));
-    println!(
+    info!("{}", rust_i18n::t!("main.statistics"));
+    info!(
         "{}",
         rust_i18n::t!("main.successful", count = successful.to_string())
     );
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.failed", count = failed.to_string())
     );
     if skipped > 0 {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("main.skipped", count = skipped.to_string())
         );
     }
     if blocked > 0 {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("main.blocked", count = blocked.to_string())
         );
-        println!("{}", rust_i18n::t!("main.blocked_hint"));
+        info!("{}", rust_i18n::t!("main.blocked_hint"));
     }
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.total_processed", count = total.to_string())
     );
-    println!("{}", rust_i18n::t!("main.asset_descriptions_updated"));
+    info!("{}", rust_i18n::t!("main.asset_descriptions_updated"));
     if failed > 0 {
         print_error_recommendations();
     }
 }
 
 fn print_error_recommendations() {
-    println!("{}", rust_i18n::t!("main.error_recommendations"));
-    println!("• {}", rust_i18n::t!("recommendation.check_service_status"));
-    println!("• {}", rust_i18n::t!("recommendation.check_file_sizes"));
-    println!("• {}", rust_i18n::t!("recommendation.reduce_concurrency"));
-    println!("• {}", rust_i18n::t!("recommendation.use_monitor_mode"));
-    println!("• {}", rust_i18n::t!("recommendation.check_ai_servers"));
+    info!("{}", rust_i18n::t!("main.error_recommendations"));
+    info!("• {}", rust_i18n::t!("recommendation.check_service_status"));
+    info!("• {}", rust_i18n::t!("recommendation.check_file_sizes"));
+    info!("• {}", rust_i18n::t!("recommendation.reduce_concurrency"));
+    info!("• {}", rust_i18n::t!("recommendation.use_monitor_mode"));
+    info!("• {}", rust_i18n::t!("recommendation.check_ai_servers"));
 }

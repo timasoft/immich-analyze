@@ -48,7 +48,7 @@ elif [ -n "$IMMICH_ANALYZE_OLLAMA_HOSTS" ]; then
     args+=("--hosts" "$IMMICH_ANALYZE_OLLAMA_HOSTS")
 fi
 
-# api_key are read from env by clap - no need to pass explicitly
+# api_key and IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS are read from env by clap - no need to pass explicitly
 
 if [ -n "$IMMICH_ANALYZE_MODEL_NAME" ]; then
     args+=("--model-name" "$IMMICH_ANALYZE_MODEL_NAME")
