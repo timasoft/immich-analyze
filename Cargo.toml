@@ -29,6 +29,9 @@ tokio = { version = "1.52", features = ["rt-multi-thread", "signal", "macros"] }
 url = "2.5.8"
 uuid = { version = "1.23", features = ["serde"] }
 
+[dev-dependencies]
+wiremock = "0.6"
+
 [lints.clippy]
 cargo = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }

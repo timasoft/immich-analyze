@@ -160,6 +160,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_PROMPT` | Prompt for generating image descriptions | *See below* |
 | `IMMICH_ANALYZE_ENRICH_PROMPT` | Enable prompt enrichment with asset metadata | `false` |
 | `IMMICH_ANALYZE_API_POLL_INTERVAL` | API poll interval in seconds | `10` |
+| `IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS` | Monitor/combined mode: retries for an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff from the poll interval up to 1 hour. `0` disables retries | `5` |
 
 #### Application Settings
 
@@ -185,6 +186,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_WAIT_RETRY_INTERVAL` | Interval in seconds between retry attempts when waiting | `5` |
 | `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK` | Verify on startup that the configured model is served by at least one of the AI hosts | `true` |
 | `RUST_LOG` | Logging level (`error`, `warn`, `info`, `debug`, `trace`) | `info` |
+| `TZ` | Time zone for log timestamps, e.g. `America/New_York` | UTC |
 
 > **Default prompt**: `Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long.`
 
@@ -282,6 +284,18 @@ immich-analyze \
   --hosts "http://ollama-server:11434"
 ```
 
+How multiple keys are used:
+- Each key lists its own assets. Assets visible to several keys (partner sharing) are processed once.
+- Reads and writes for an asset go to its owner's key first, then the other keys. The owner's
+  key is learned from the listing and from the first successful write for each user.
+- An asset counts as missing only if **every** key answers "not found".
+- If one key's listing fails (expired key, missing permission), it is logged as
+  `Immich key #N: asset listing failed` and the other keys keep working.
+- Startup logs one line per key: `Immich key #2: 1038 assets listed (...)`. If a key shows
+  `0 assets`, check that key's permissions.
+- Partner/shared access is read-only in Immich. Assets whose owner has no key configured here
+  can't get a description; they show up as failed writes.
+
 **Combined Mode with API Access and llama.cpp**
 ```bash
 IMMICH_API_URL=http://immich:2283 \
@@ -334,6 +348,19 @@ immich-analyze \
   --hosts "http://ollama-server:11434" \
   --no-final-output
 ```
+
+### Logging
+
+Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
+
+```
+2026-11-28 16:40:12.345 -05:00 INFO   Monitoring mode activated
+2026-11-28 16:40:13.002 -05:00 INFO  Immich key #1: 4210 assets listed (4210 new, 0 also visible to an earlier key)
+2026-11-28 16:41:02.877 -05:00 WARN  Asset 6f1c... failed, retry 1/5 in 10s: Failed to connect to Immich ...
+```
+
+`RUST_LOG` filters all of it (default `info`). `RUST_LOG=debug` adds the module name and
+per-key request details (which key got which HTTP status for each asset). API keys are never logged.
 
 ### Enable Debug Logging
 ```bash
@@ -404,7 +431,7 @@ The API key used must have the following permissions enabled in the Immich admin
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF metadata, location, camera info, recognized people with ages, tags, resolution, MIME type) via the Immich API for more detailed descriptions
 - Selective description preservation: when using `--preserve-human`, only the `[AI]...[/AI]` block in the description is replaced, preserving any human-written text outside this block. If no `[AI]...[/AI]` block exists, the AI-generated block is appended to the existing description
 - Overwrite policies: use `--overwrite-policy all` to process everything, `--overwrite-policy none` to skip existing (default), or `--overwrite-policy missing-ai` to skip only assets with an existing `[AI]...[/AI]` block (processes human-only and empty descriptions)
-- Structured logging via `env_logger` for easier debugging and monitoring
+- Structured, timestamped logging via `env_logger` for easier debugging and monitoring
 
 ## Troubleshooting
 

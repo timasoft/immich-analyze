@@ -11,9 +11,11 @@ use immich_analyze::{
     monitor,
     progress::Indicator,
     utils::{
-        default_headers, determine_locale, format_error_chain, get_system_locale, validate_args,
+        default_headers, determine_locale, format_error_chain, get_system_locale, init_logger,
+        validate_args,
     },
 };
+use log::{error, info};
 
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
@@ -21,8 +23,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize logger to enable debug logging
-    env_logger::init();
+    // Timestamped logging for everything, including the user-facing messages below.
+    init_logger();
 
     let system_locale = get_system_locale();
     let available_locales = rust_i18n::available_locales!();
@@ -30,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let final_locale = determine_locale(&args.lang, &system_locale, &available_locales);
     rust_i18n::set_locale(&final_locale);
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("autodetect.locale_selected", locale = final_locale)
     );
@@ -59,16 +61,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 args.wait_timeout.to_string()
             };
-            println!(
+            info!(
                 "{}",
                 rust_i18n::t!("main.waiting_for_immich", timeout = timeout_display)
             );
             provider
                 .wait_until_ready(args.wait_timeout, args.wait_retry_interval)
                 .await?;
-            println!("{}", rust_i18n::t!("main.immich_ready"));
+            info!("{}", rust_i18n::t!("main.immich_ready"));
         }
-        println!(
+        info!(
             "{}",
             rust_i18n::t!(
                 "main.immich_api_connected",
@@ -101,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .check_model_available_and_mark_unavailable_hosts()
             .await
     {
-        eprintln!(
+        error!(
             "{}",
             rust_i18n::t!(
                 "error.model_preflight_check_failed",
@@ -134,14 +136,14 @@ async fn run_combined_mode(
     locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", rust_i18n::t!("main.combined_mode_activated"));
+    info!("{}", rust_i18n::t!("main.combined_mode_activated"));
     let batch_handle = {
         let args_clone = args.clone();
         let immich_api_provider_clone = Arc::clone(&immich_api_provider);
         let locale_clone = locale.to_owned();
         let host_manager_clone = Arc::clone(&host_manager);
         tokio::spawn(async move {
-            println!("{}", rust_i18n::t!("main.processing_existing_images"));
+            info!("{}", rust_i18n::t!("main.processing_existing_images"));
             if let Err(err) = run_batch_mode(
                 &args_clone,
                 &immich_api_provider_clone,
@@ -150,7 +152,7 @@ async fn run_combined_mode(
             )
             .await
             {
-                eprintln!(
+                error!(
                     "{}",
                     rust_i18n::t!(
                         "error.batch_mode_failed",
@@ -158,10 +160,10 @@ async fn run_combined_mode(
                     )
                 );
             }
-            println!("{}", rust_i18n::t!("main.batch_mode_completed"));
+            info!("{}", rust_i18n::t!("main.batch_mode_completed"));
         })
     };
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.monitor_mode_started_in_background")
     );
@@ -176,11 +178,11 @@ async fn run_monitor_mode(
     locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", rust_i18n::t!("main.monitor_mode_activated"));
+    info!("{}", rust_i18n::t!("main.monitor_mode_activated"));
     let overwrite_policy = args.effective_overwrite_policy();
     match overwrite_policy {
-        OverwritePolicy::All => println!("{}", rust_i18n::t!("main.ignore_existing_enabled")),
-        OverwritePolicy::MissingAi => println!("{}", rust_i18n::t!("main.missing_ai_enabled")),
+        OverwritePolicy::All => info!("{}", rust_i18n::t!("main.ignore_existing_enabled")),
+        OverwritePolicy::MissingAi => info!("{}", rust_i18n::t!("main.missing_ai_enabled")),
         OverwritePolicy::None => {}
     }
     let monitor_config = MonitorConfig::from_args(args, locale);
@@ -202,29 +204,29 @@ async fn run_batch_mode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let assets = immich_api_provider.get_assets().await?;
 
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.images_to_process", count = assets.len().to_string())
     );
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.model_name", name = args.model_name)
     );
-    println!(
+    info!(
         "{}",
         rust_i18n::t!(
             "main.max_concurrent",
             count = args.max_concurrent.to_string()
         )
     );
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.timeout", seconds = args.timeout.to_string())
     );
     let overwrite_policy = args.effective_overwrite_policy();
     match overwrite_policy {
-        OverwritePolicy::All => println!("{}", rust_i18n::t!("main.ignore_existing_enabled")),
-        OverwritePolicy::MissingAi => println!("{}", rust_i18n::t!("main.missing_ai_enabled")),
+        OverwritePolicy::All => info!("{}", rust_i18n::t!("main.ignore_existing_enabled")),
+        OverwritePolicy::MissingAi => info!("{}", rust_i18n::t!("main.missing_ai_enabled")),
         OverwritePolicy::None => {}
     }
 

@@ -79,6 +79,14 @@ pub struct Args {
     /// API poll interval in seconds
     #[arg(long, default_value_t = 10)]
     pub api_poll_interval: u32,
+    /// Monitor mode: how many times to retry an asset that failed with a transient error
+    /// (Immich or AI host unreachable, 5xx, timeout), with exponential backoff. 0 disables retries
+    #[arg(
+        long,
+        env = "IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS",
+        default_value_t = 5
+    )]
+    pub monitor_retry_attempts: u32,
     /// Which Immich thumbnail rendition to analyze: preview (higher
     /// resolution, slower analysis), thumbnail (lower resolution, faster)
     /// or fullsize (highest resolution, slowest)

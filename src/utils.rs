@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use log::{debug, warn};
+use log::{debug, error, warn};
 use regex::Regex;
 use reqwest::{
     StatusCode,
@@ -149,46 +149,49 @@ pub fn image_bytes_to_png_base64(
 
 /// Check overwrite policy and return decision on how to handle the asset.
 ///
+/// Reads the asset once (`GET /api/assets/{id}`) and decides from its description.
+///
 /// # Errors
-/// Returns [`AnalysisError::AssetNotFound`] when the asset does not exist,
-/// and propagates any failure of the underlying description lookups.
+/// Returns [`AnalysisError::AssetNotFound`] when no configured key can see the asset,
+/// and propagates any other lookup failure — except with [`OverwritePolicy::All`], which does
+/// not need the description and treats an inconclusive lookup as "the asset is there".
 pub async fn check_overwrite_policy(
     immich_api_provider: &ApiProvider,
     asset_id: &Uuid,
     overwrite_policy: OverwritePolicy,
 ) -> Result<OverwriteDecision, AnalysisError> {
-    if !immich_api_provider.asset_exists(asset_id).await? {
-        return Err(AnalysisError::AssetNotFound {
-            asset_id: *asset_id,
-        });
-    }
-    match overwrite_policy {
-        OverwritePolicy::All => Ok(OverwriteDecision::AnalyzeFresh),
-        OverwritePolicy::None => {
-            if immich_api_provider.has_description(asset_id).await? {
-                if let Some(desc) = immich_api_provider.get_description(asset_id).await?
-                    && let Some(reason) = extract_blocked_reason(&desc)
-                {
-                    return Ok(OverwriteDecision::SkipBlocked { reason });
-                }
-                return Ok(OverwriteDecision::Skip);
-            }
-            Ok(OverwriteDecision::AnalyzeFresh)
+    let metadata = match immich_api_provider.get_asset_metadata(asset_id).await {
+        Ok(metadata) => metadata,
+        Err(err @ (AnalysisError::AssetNotFound { .. } | AnalysisError::InvalidConfig { .. })) => {
+            return Err(err);
         }
-        OverwritePolicy::MissingAi => match immich_api_provider.get_description(asset_id).await {
-            Ok(Some(desc)) => {
-                if let Some(reason) = extract_blocked_reason(&desc) {
-                    return Ok(OverwriteDecision::SkipBlocked { reason });
-                }
-                if get_ai_block_pattern().is_match(&desc) {
-                    return Ok(OverwriteDecision::Skip);
-                }
-                Ok(OverwriteDecision::PreserveExisting(desc))
-            }
-            Ok(None) => Ok(OverwriteDecision::AnalyzeFresh),
-            Err(err) => Err(err),
-        },
+        Err(err) if overwrite_policy == OverwritePolicy::All => {
+            warn!(
+                "Could not read asset {asset_id}, assuming it exists: {}",
+                err.user_message()
+            );
+            return Ok(OverwriteDecision::AnalyzeFresh);
+        }
+        Err(err) => return Err(err),
+    };
+
+    let description = metadata.description();
+    if let Some(reason) = description.and_then(extract_blocked_reason)
+        && overwrite_policy != OverwritePolicy::All
+    {
+        return Ok(OverwriteDecision::SkipBlocked { reason });
     }
+
+    Ok(match (overwrite_policy, description) {
+        (OverwritePolicy::All, _) | (_, None) => OverwriteDecision::AnalyzeFresh,
+        (OverwritePolicy::None, Some(_)) => OverwriteDecision::Skip,
+        (OverwritePolicy::MissingAi, Some(desc)) if get_ai_block_pattern().is_match(desc) => {
+            OverwriteDecision::Skip
+        }
+        (OverwritePolicy::MissingAi, Some(desc)) => {
+            OverwriteDecision::PreserveExisting(desc.to_owned())
+        }
+    })
 }
 
 /// Builds the description to store for an asset.
@@ -269,7 +272,7 @@ pub fn determine_locale(
         }
 
         let available_locales_str = available_locales.join(", ");
-        eprintln!(
+        warn!(
             "{}",
             rust_i18n::t!(
                 "autodetect.locale_not_supported",
@@ -294,18 +297,53 @@ pub fn determine_locale(
 /// Returns an error when `--combined` and `--monitor` are requested at the same time.
 pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
     if args.combined && args.monitor {
-        eprintln!("{}", rust_i18n::t!("error.incompatible_flags"));
-        eprintln!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
-        eprintln!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
+        error!("{}", rust_i18n::t!("error.incompatible_flags"));
+        error!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
+        error!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
         Err("incompatible flags".into())
     } else {
         if args.disable_ai_wrapper
             && args.effective_overwrite_policy() == OverwritePolicy::MissingAi
         {
-            println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+            warn!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
         }
         Ok(())
     }
+}
+
+/// Initializes the global logger.
+///
+/// Every line is prefixed with a local timestamp with UTC offset (millisecond precision),
+/// e.g. `2026-11-28 16:40:12.345 -05:00 INFO  message`. The time zone comes from `TZ` (or
+/// `/etc/localtime`), falling back to UTC. `debug`/`trace` lines also name the emitting module.
+///
+/// Output goes to stdout. The level filter is read from `RUST_LOG` and defaults to `info`, so
+/// the user-facing progress messages are shown without any configuration.
+pub fn init_logger() {
+    use std::io::Write as _;
+
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .target(env_logger::Target::Stdout)
+        .format(|buf, record| {
+            let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
+            let style = buf.default_level_style(record.level());
+            let level = record.level();
+            if level <= log::Level::Info {
+                writeln!(
+                    buf,
+                    "{timestamp} {style}{level:<5}{style:#} {}",
+                    record.args()
+                )
+            } else {
+                writeln!(
+                    buf,
+                    "{timestamp} {style}{level:<5}{style:#} [{}] {}",
+                    record.target(),
+                    record.args()
+                )
+            }
+        })
+        .init();
 }
 
 /// Format the full error chain (including `source()`) so that serde field names

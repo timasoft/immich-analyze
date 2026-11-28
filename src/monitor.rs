@@ -10,16 +10,16 @@ use crate::{
     },
 };
 use bytes::Bytes;
-use log::error;
+use log::{error, info, warn};
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::mpsc as tokio_mpsc,
-    time::MissedTickBehavior,
+    time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ pub async fn process_new_asset(
     image_data: Bytes,
     asset_id: Uuid,
 ) -> Result<(), AnalysisError> {
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("monitor.asset_detected", asset_id = asset_id)
     );
@@ -46,14 +46,14 @@ pub async fn process_new_asset(
     .await
     {
         Ok(OverwriteDecision::Skip) => {
-            println!(
+            info!(
                 "{}",
                 rust_i18n::t!("monitor.asset_already_described", asset_id = asset_id)
             );
             return Ok(());
         }
         Ok(OverwriteDecision::SkipBlocked { reason }) => {
-            println!(
+            warn!(
                 "{}",
                 rust_i18n::t!(
                     "error.permanently_rejected",
@@ -87,14 +87,12 @@ pub async fn process_new_asset(
             },
             true,
         ),
-        Err(err) => {
-            eprintln!("{}", err.user_message());
-            return Err(err);
-        }
+        // Logged once by the caller, together with the retry decision.
+        Err(err) => return Err(err),
     };
 
     if !rejected {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("monitor.processing_success", asset_id = asset_id)
         );
@@ -114,7 +112,7 @@ pub async fn process_new_asset(
         .await?;
 
     if rejected {
-        println!(
+        warn!(
             "{}",
             rust_i18n::t!(
                 "error.permanently_rejected",
@@ -123,7 +121,7 @@ pub async fn process_new_asset(
             )
         );
     } else {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("monitor.description_updated", asset_id = asset_id)
         );
@@ -139,11 +137,21 @@ pub async fn process_new_asset(
     }
 }
 
+/// Upper bound for the retry backoff.
+const MAX_RETRY_DELAY: Duration = Duration::from_hours(1);
+
+/// How long monitor mode keeps re-listing a window while some API key's listing fails, before
+/// moving on anyway (so a permanently broken key cannot make every poll list the whole library).
+const MAX_LISTING_LAG: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
 /// Monitor for new assets by polling the Immich API until a stop signal arrives.
 ///
+/// Assets that fail with a retryable error ([`AnalysisError::is_retryable`]) are retried with
+/// exponential backoff (poll interval × 2ⁿ, capped at one hour), up to
+/// [`MonitorConfig::monitor_retry_attempts`] times.
+///
 /// # Panics
-/// Panics if the SIGTERM or SIGINT handler cannot be installed,
-/// or if the shared in-flight asset set mutex has been poisoned.
+/// Panics if the SIGTERM or SIGINT handler cannot be installed.
 pub async fn run(
     immich_api_provider: Arc<ApiProvider>,
     prompt: &str,
@@ -164,10 +172,10 @@ pub async fn run(
                 signal(SignalKind::interrupt()).expect("Failed to set up SIGINT handler");
             tokio::select! {
                 _ = sigterm.recv() => {
-                    println!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGTERM"));
+                    info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGTERM"));
                 }
                 _ = sigint.recv() => {
-                    println!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGINT"));
+                    info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGINT"));
                 }
             }
             let _: Result<(), tokio_mpsc::error::SendError<()>> = stop_tx.send(()).await;
@@ -178,11 +186,12 @@ pub async fn run(
         immich_api_provider,
         prompt: prompt.to_owned(),
         host_manager,
-        processing_assets: Arc::new(Mutex::new(HashSet::<Uuid>::new())),
+        processing_assets: Arc::default(),
+        retries: Arc::default(),
     };
 
-    println!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
-    println!("{}", rust_i18n::t!("monitor.stop_instructions"));
+    info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
+    info!("{}", rust_i18n::t!("monitor.stop_instructions"));
 
     let mut known_assets: HashSet<Uuid> = HashSet::with_capacity(1 << 16);
     let mut poll_interval =
@@ -195,7 +204,7 @@ pub async fn run(
     loop {
         tokio::select! {
             Some(()) = stop_rx.recv() => {
-                println!("{}", rust_i18n::t!("monitor.stopping_monitoring"));
+                info!("{}", rust_i18n::t!("monitor.stopping_monitoring"));
                 return;
             }
             _ = poll_interval.tick() => {
@@ -208,9 +217,19 @@ pub async fn run(
                     &bg_ctx,
                 )
                 .await;
+                spawn_due_retries(config, &bg_ctx);
             }
         }
     }
+}
+
+/// Retry bookkeeping for one asset.
+#[derive(Debug, Clone, Copy)]
+struct RetryState {
+    /// Failures so far (the first attempt included).
+    failures: u32,
+    /// Earliest time the next attempt may start.
+    due: Instant,
 }
 
 #[derive(Clone)]
@@ -218,7 +237,23 @@ struct BackgroundCtx {
     immich_api_provider: Arc<ApiProvider>,
     prompt: String,
     host_manager: Arc<HostManager>,
+    /// Assets with a processing task in flight.
     processing_assets: Arc<Mutex<HashSet<Uuid>>>,
+    /// Assets waiting for another attempt after a transient failure.
+    retries: Arc<Mutex<HashMap<Uuid, RetryState>>>,
+}
+
+/// Locks a bookkeeping set; a poisoned lock is recovered because the data stays consistent
+/// (every critical section is a single insert/remove).
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Backoff before retry number `failures`: poll interval × 2^(failures - 1), capped.
+fn retry_delay(poll_interval_secs: u32, failures: u32) -> Duration {
+    let factor = 2_u64.saturating_pow(failures.saturating_sub(1));
+    Duration::from_secs(u64::from(poll_interval_secs).max(1).saturating_mul(factor))
+        .min(MAX_RETRY_DELAY)
 }
 
 async fn handle_api_poll(
@@ -228,122 +263,205 @@ async fn handle_api_poll(
     config: &MonitorConfig,
     bg_ctx: &BackgroundCtx,
 ) {
-    let assets_result = if *is_first_poll {
-        bg_ctx.immich_api_provider.get_assets().await
+    let poll_started = chrono::Utc::now();
+    let listing_result = if *is_first_poll {
+        bg_ctx.immich_api_provider.list_assets(None).await
     } else {
         #[expect(clippy::arithmetic_side_effects)]
         let buffer_secs = i64::from(config.api_poll_interval) * 2;
         let since_time = last_poll_time
-            .unwrap_or_else(chrono::Utc::now)
+            .unwrap_or(poll_started)
             .checked_sub_signed(chrono::Duration::seconds(buffer_secs))
-            .unwrap_or_else(chrono::Utc::now);
+            .unwrap_or(poll_started);
         let since_iso = since_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         bg_ctx
             .immich_api_provider
-            .get_assets_since_timestamp(&since_iso)
+            .list_assets(Some(&since_iso))
             .await
     };
 
-    match assets_result {
-        Ok(assets) => {
-            if *is_first_poll {
-                for asset in &assets {
-                    known_assets.insert(asset.id);
-                }
-                *is_first_poll = false;
-                *last_poll_time = Some(chrono::Utc::now());
-                log::info!(
-                    "Initial sync complete: {} assets indexed, none processed",
-                    assets.len()
-                );
-            } else {
-                for asset in assets {
-                    if known_assets.contains(&asset.id) {
-                        continue;
-                    }
-                    {
-                        let processing = bg_ctx
-                            .processing_assets
-                            .lock()
-                            .expect("Failed to lock processing assets");
-                        if processing.contains(&asset.id) {
-                            continue;
-                        }
-                    }
-
-                    known_assets.insert(asset.id);
-                    {
-                        let mut processing = bg_ctx
-                            .processing_assets
-                            .lock()
-                            .expect("Failed to lock processing assets");
-                        processing.insert(asset.id);
-                    }
-
-                    println!(
-                        "{}",
-                        rust_i18n::t!("monitor.api_asset_queued", asset_id = asset.id.to_string())
-                    );
-
-                    let bg_ctx_clone = bg_ctx.clone();
-                    let asset_id = asset.id;
-                    let config_clone = config.clone();
-
-                    tokio::spawn(async move {
-                        rust_i18n::set_locale(&config_clone.lang);
-
-                        let thumbnail_data = match bg_ctx_clone
-                            .immich_api_provider
-                            .get_thumbnail_bytes(&asset_id, config_clone.thumbnail_size)
-                            .await
-                        {
-                            Ok(data) => data,
-                            Err(err) => {
-                                error!("Failed to get thumbnail for asset {asset_id}: {err}");
-                                bg_ctx_clone
-                                    .processing_assets
-                                    .lock()
-                                    .expect("Failed to lock processing assets")
-                                    .remove(&asset_id);
-                                return;
-                            }
-                        };
-
-                        let ctx = ProcessingContext::new(
-                            &bg_ctx_clone.immich_api_provider,
-                            &bg_ctx_clone.prompt,
-                            &bg_ctx_clone.host_manager,
-                            config_clone.overwrite_policy,
-                            config_clone.enrich_prompt,
-                            config_clone.preserve_human,
-                            config_clone.disable_ai_wrapper,
-                        );
-
-                        let result = process_new_asset(&ctx, thumbnail_data, asset_id).await;
-
-                        {
-                            let mut processing = bg_ctx_clone
-                                .processing_assets
-                                .lock()
-                                .expect("Failed to lock processing assets");
-                            processing.remove(&asset_id);
-                        }
-
-                        if let Err(err) = result
-                            && !err.is_silent_background_error()
-                        {
-                            error!(
-                                "Background processing error for: {asset_id}: {}",
-                                err.user_message()
-                            );
-                        }
-                    });
-                }
-                *last_poll_time = Some(chrono::Utc::now());
-            }
-        }
+    let listing = match listing_result {
+        Ok(listing) => listing,
         Err(err) => {
-            error!("API polling failed: {err}");
+            error!("API polling failed: {}", err.user_message());
+            return;
+        }
+    };
+
+    if *is_first_poll {
+        known_assets.extend(listing.assets.iter().map(|asset| asset.id));
+        *is_first_poll = false;
+        *last_poll_time = Some(poll_started);
+        info!(
+            "Initial sync complete: {} assets indexed, none processed",
+            listing.assets.len()
+        );
+        return;
+    }
+
+    for asset in listing.assets {
+        if known_assets.contains(&asset.id) {
+            continue;
+        }
+        if spawn_processing(config, bg_ctx, asset.id) {
+            known_assets.insert(asset.id);
+            info!(
+                "{}",
+                rust_i18n::t!("monitor.api_asset_queued", asset_id = asset.id.to_string())
+            );
         }
     }
+
+    // Keep the window open while a key's listing fails, so its new assets are picked up once it
+    // recovers — but not forever.
+    let keep_window = listing.failed_keys > 0
+        && last_poll_time
+            .is_some_and(|last| poll_started.signed_duration_since(last) < MAX_LISTING_LAG);
+    if keep_window {
+        warn!(
+            "{} API key(s) failed to list assets; re-checking the same time window on the next poll",
+            listing.failed_keys
+        );
+    } else {
+        *last_poll_time = Some(poll_started);
+    }
+}
+
+/// Starts processing tasks for every retry that is due.
+fn spawn_due_retries(config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
+    let now = Instant::now();
+    let due: Vec<(Uuid, u32)> = lock(&bg_ctx.retries)
+        .iter()
+        .filter(|(_, state)| state.due <= now)
+        .map(|(asset_id, state)| (*asset_id, state.failures))
+        .collect();
+    for (asset_id, failures) in due {
+        if spawn_processing(config, bg_ctx, asset_id) {
+            info!(
+                "{}",
+                rust_i18n::t!(
+                    "monitor.retry_started",
+                    asset_id = asset_id,
+                    attempt = failures,
+                    max = config.monitor_retry_attempts
+                )
+            );
+        }
+    }
+}
+
+/// Spawns a background task that processes `asset_id`.
+///
+/// Returns `false` (and does nothing) if the asset is already being processed.
+fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uuid) -> bool {
+    if !lock(&bg_ctx.processing_assets).insert(asset_id) {
+        return false;
+    }
+
+    let task_ctx = bg_ctx.clone();
+    let task_config = config.clone();
+    tokio::spawn(async move {
+        rust_i18n::set_locale(&task_config.lang);
+        let result = process_monitored_asset(&task_config, &task_ctx, asset_id).await;
+        lock(&task_ctx.processing_assets).remove(&asset_id);
+        record_outcome(&task_config, &task_ctx, asset_id, result);
+    });
+    true
+}
+
+/// Downloads the thumbnail and runs [`process_new_asset`].
+async fn process_monitored_asset(
+    config: &MonitorConfig,
+    bg_ctx: &BackgroundCtx,
+    asset_id: Uuid,
+) -> Result<(), AnalysisError> {
+    let thumbnail_data = bg_ctx
+        .immich_api_provider
+        .get_thumbnail_bytes(&asset_id, config.thumbnail_size)
+        .await?;
+
+    let ctx = ProcessingContext::new(
+        &bg_ctx.immich_api_provider,
+        &bg_ctx.prompt,
+        &bg_ctx.host_manager,
+        config.overwrite_policy,
+        config.enrich_prompt,
+        config.preserve_human,
+        config.disable_ai_wrapper,
+    );
+
+    process_new_asset(&ctx, thumbnail_data, asset_id).await
+}
+
+/// Logs the result of a processing task and schedules a retry for transient failures.
+fn record_outcome(
+    config: &MonitorConfig,
+    bg_ctx: &BackgroundCtx,
+    asset_id: Uuid,
+    result: Result<(), AnalysisError>,
+) {
+    let mut retries = lock(&bg_ctx.retries);
+    let err = match result {
+        Ok(()) => {
+            retries.remove(&asset_id);
+            return;
+        }
+        Err(err) => err,
+    };
+
+    if !err.is_retryable() || config.monitor_retry_attempts == 0 {
+        retries.remove(&asset_id);
+        drop(retries);
+        if !err.is_silent_background_error() {
+            error!(
+                "Background processing error for: {asset_id}: {}",
+                err.user_message()
+            );
+        }
+        return;
+    }
+
+    let max = config.monitor_retry_attempts;
+    let failures = retries
+        .get(&asset_id)
+        .map_or(0, |state| state.failures)
+        .saturating_add(1);
+
+    if failures > max {
+        retries.remove(&asset_id);
+        drop(retries);
+        error!(
+            "{}",
+            rust_i18n::t!(
+                "monitor.retry_giving_up",
+                asset_id = asset_id,
+                attempts = failures,
+                error = err.user_message()
+            )
+        );
+        return;
+    }
+
+    let delay = retry_delay(config.api_poll_interval, failures);
+    retries.insert(
+        asset_id,
+        RetryState {
+            failures,
+            due: Instant::now()
+                .checked_add(delay)
+                .unwrap_or_else(Instant::now),
+        },
+    );
+    drop(retries);
+    warn!(
+        "{}",
+        rust_i18n::t!(
+            "monitor.retry_scheduled",
+            asset_id = asset_id,
+            attempt = failures,
+            max = max,
+            delay = delay.as_secs(),
+            error = err.user_message()
+        )
+    );
 }
