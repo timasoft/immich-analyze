@@ -424,3 +424,36 @@ async fn write_that_no_key_may_perform_reports_the_http_error() {
         Err(AnalysisError::HttpError { .. })
     ));
 }
+
+/// Each key is labelled with its Immich user's name; a key without `user.read` keeps its number.
+#[tokio::test]
+async fn key_labels_show_the_user_name_when_the_key_may_read_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/users/me"))
+        .and(header("x-api-key", KEY_ONE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "Eric" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/users/me"))
+        .and(header("x-api-key", KEY_TWO))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(json!({ "message": "Missing required permission: user.read" })),
+        )
+        .mount(&server)
+        .await;
+
+    let provider = provider(&server);
+    assert_eq!(provider.key_label(0), "1", "unnamed before resolving");
+
+    provider.resolve_key_names().await;
+    assert_eq!(provider.key_label(0), "1 (Eric)");
+    assert_eq!(provider.key_label(1), "2", "falls back to the plain number");
+    assert_eq!(
+        provider.key_label(7),
+        "8",
+        "out-of-range keys still get a number"
+    );
+}

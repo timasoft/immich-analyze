@@ -417,6 +417,7 @@ The API key used must have the following permissions enabled in the Immich admin
 | `/api/assets/{id}/thumbnail` | GET    | `asset.view` (+ `asset.download` on `fullsize`) | Download thumbnail images for AI analysis   |
 | `/api/assets/{id}`           | PUT    | `asset.update`                                  | Write generated descriptions back to assets |
 | `/api/assets/{id}`           | GET    | `asset.read`                                    | Check asset existence and read metadata     |
+| `/api/users/me`              | GET    | `user.read` (optional)                          | Show each key's owner name in logs (`key #1 (Eric)`); without it logs show the key number only |
 
 > **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled.
 

@@ -194,7 +194,7 @@ pub async fn run(
     info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
     info!("{}", rust_i18n::t!("monitor.stop_instructions"));
 
-    let mut known_assets: HashSet<Uuid> = HashSet::with_capacity(1 << 16);
+    let mut known_assets: HashSet<Uuid> = HashSet::new();
     let mut poll_interval =
         tokio::time::interval(Duration::from_secs(u64::from(config.api_poll_interval)));
     poll_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -268,21 +268,33 @@ async fn handle_api_poll(
     bg_ctx: &BackgroundCtx,
 ) {
     let poll_started = chrono::Utc::now();
-    let listing_result = if *is_first_poll {
-        bg_ctx.immich_api_provider.list_assets(None).await
-    } else {
-        #[expect(clippy::arithmetic_side_effects)]
-        let buffer_secs = i64::from(config.api_poll_interval) * 2;
-        let since_time = last_poll_time
-            .unwrap_or(poll_started)
-            .checked_sub_signed(chrono::Duration::seconds(buffer_secs))
-            .unwrap_or(poll_started);
-        let since_iso = since_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        bg_ctx
-            .immich_api_provider
-            .list_assets(Some(&since_iso))
-            .await
-    };
+    // The first poll only sets the watermark. Listing the whole library here would duplicate
+    // the batch pass in combined mode, and every later poll filters by `createdAfter` anyway,
+    // so pre-existing assets can never show up as "new". Later polls look back two intervals,
+    // so uploads from just before startup are still picked up.
+    if *is_first_poll {
+        *is_first_poll = false;
+        *last_poll_time = Some(poll_started);
+        info!(
+            "Watching for assets uploaded after {}",
+            poll_started
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+        );
+        return;
+    }
+
+    #[expect(clippy::arithmetic_side_effects)]
+    let buffer_secs = i64::from(config.api_poll_interval) * 2;
+    let since_time = last_poll_time
+        .unwrap_or(poll_started)
+        .checked_sub_signed(chrono::Duration::seconds(buffer_secs))
+        .unwrap_or(poll_started);
+    let since_iso = since_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let listing_result = bg_ctx
+        .immich_api_provider
+        .list_assets(Some(&since_iso))
+        .await;
 
     let listing = match listing_result {
         Ok(listing) => listing,
@@ -291,17 +303,6 @@ async fn handle_api_poll(
             return;
         }
     };
-
-    if *is_first_poll {
-        known_assets.extend(listing.assets.iter().map(|asset| asset.id));
-        *is_first_poll = false;
-        *last_poll_time = Some(poll_started);
-        info!(
-            "Initial sync complete: {} assets indexed, none processed",
-            listing.assets.len()
-        );
-        return;
-    }
 
     for asset in listing.assets {
         if known_assets.contains(&asset.id) {
@@ -500,6 +501,56 @@ mod tests {
             thumbnail_size: ThumbnailSize::Thumbnail,
             max_concurrent,
         }
+    }
+
+    /// The first poll only records the start time: no full-library listing (combined mode's
+    /// batch pass already does that), and nothing is processed.
+    #[tokio::test]
+    async fn first_poll_sets_the_watermark_without_listing_the_library() {
+        let immich = MockServer::start().await;
+        let config = monitor_config(1);
+        let bg_ctx = BackgroundCtx {
+            immich_api_provider: Arc::new(
+                ApiProvider::new(&immich.uri(), &["key".to_owned()]).expect("valid provider"),
+            ),
+            prompt: "describe".to_owned(),
+            host_manager: Arc::new(HostManager::new(
+                vec!["http://127.0.0.1:9".to_owned()],
+                crate::args::Interface::Ollama,
+                reqwest::Client::new(),
+                "test-model".to_owned(),
+                1,
+                NonZeroU32::new(1),
+                Duration::from_millis(1),
+                Duration::from_mins(1),
+                None,
+                0,
+            )),
+            processing_assets: Arc::default(),
+            retries: Arc::default(),
+            slots: Arc::new(Semaphore::new(1)),
+        };
+
+        let mut known_assets = HashSet::new();
+        let mut is_first_poll = true;
+        let mut last_poll_time = None;
+        handle_api_poll(
+            &mut known_assets,
+            &mut is_first_poll,
+            &mut last_poll_time,
+            &config,
+            &bg_ctx,
+        )
+        .await;
+
+        assert!(!is_first_poll);
+        assert!(last_poll_time.is_some(), "watermark recorded");
+        assert!(known_assets.is_empty());
+        let requests = immich
+            .received_requests()
+            .await
+            .expect("request recording enabled");
+        assert!(requests.is_empty(), "no Immich listing on the first poll");
     }
 
     /// Monitor mode must start at most `max_concurrent` assets at once, however many are queued.
