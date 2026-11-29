@@ -2,6 +2,44 @@
 
 AI-powered image description generator for Immich photo management system
 
+> **This is a fork** of [timasoft/immich-analyze](https://github.com/timasoft/immich-analyze), maintained independently at [upmcplanetracker/immich-analyze](https://github.com/upmcplanetracker/immich-analyze). Changes made here are not sent upstream, and upstream releases are not tracked. Please report problems with this fork in this repository, not to the original author.
+
+## Thank you
+
+Immich Analyze was created by [**timasoft**](https://github.com/timasoft), who designed and built the application this fork is based on: the AI backends, host failover, operating modes, prompt enrichment and much more. Thank you for building it and for releasing it as free software. The original project, with its own releases, lives in [the upstream repository](https://github.com/timasoft/immich-analyze).
+
+## What this fork changes
+
+Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
+
+**Multiple API keys**
+- An asset owned by the second or a later user is no longer skipped as "not found" after only the first key was tried. An asset is missing only when every key says so.
+- Requests go to the asset owner's key first, then the others.
+- One key failing to list assets no longer stops the other keys, and assets visible to several keys are processed once.
+- Logs name each key's user (`key #1 (Eric)`) when the key has the optional `user.read` permission.
+
+**Reliability**
+- Immich connection failures are reported as such instead of as AI host failures.
+- Monitor and combined modes retry transient failures with exponential backoff (`IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS`, default 5).
+- Monitor mode honors the concurrency limit, so a slow AI backend no longer builds an unbounded queue.
+- The monitor's first poll no longer lists the whole library a second time at startup.
+- The overwrite check reads each asset once instead of three times.
+
+**Logging and progress**
+- Every log line has a local timestamp (from `TZ`) and a level.
+- Skipped assets now count toward the number done. Previously they were subtracted from the total, which made the counter and ETA misleading.
+
+**Defaults and options**
+- The default rendition sent to the AI service is now `thumbnail` (was `preview`).
+- Tags in enriched prompts are filtered and limited to 300 characters by default (see [Tag limiting](#tag-limiting)).
+- Russian localization and language selection are removed: no `--lang`, no `IMMICH_ANALYZE_LANG`.
+
+**Container and project**
+- Image published to `ghcr.io/upmcplanetracker/immich-analyze` (amd64 only) by a manually started workflow.
+- Smaller Dockerfile without unused OpenSSL packages, with cached dependency builds, a fixed non-root user (UID 10001) and a health check that passes when the health server is disabled.
+- The entry point warns about invalid numeric settings instead of silently ignoring them.
+- Nix support is removed. CI uses plain cargo, and also tests the entry point and the image build.
+
 ## Overview
 
 Immich Analyze automatically generates detailed descriptions for images in your Immich library using AI vision models via **Ollama**, **llama.cpp server**, or **OpenRouter**. This enhances search capabilities and organization by providing semantic understanding of image content.
@@ -16,11 +54,10 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Immich API integration
 - Concurrent processing with configurable parallelism
 - Configurable retry logic with max retries and delay between attempts
-- Internationalization support (English and Russian)
-- Docker container support
+- Podman and Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
-- Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
+- Timestamped logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
 
@@ -34,7 +71,75 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 
 ## Installation
 
-### Docker Compose (Recommended)
+Images are published for `linux/amd64` as `ghcr.io/upmcplanetracker/immich-analyze`. To build one yourself instead:
+
+```bash
+git clone https://github.com/upmcplanetracker/immich-analyze
+cd immich-analyze
+# --format docker keeps the image's HEALTHCHECK
+podman build --format docker -t localhost/immich-analyze:latest .
+```
+
+### Rootless Podman with Quadlet (Recommended)
+
+1. Create the environment file, readable only by you, since it holds API keys:
+
+   ```bash
+   mkdir -p ~/immich-analyze ~/.config/containers/systemd
+   install -m 600 /dev/null ~/immich-analyze/immich-analyze.env
+   ```
+
+   `~/immich-analyze/immich-analyze.env` (no quotes around values):
+
+   ```ini
+   IMMICH_API_URL=http://immich-server:2283
+   IMMICH_API_KEY=user1_key,user2_key
+   IMMICH_ANALYZE_INTERFACE=ollama
+   IMMICH_ANALYZE_HOSTS=http://ollama:11434
+   IMMICH_ANALYZE_MODE=combined
+   IMMICH_ANALYZE_MAX_CONCURRENT=1
+   TZ=America/New_York
+   ```
+
+2. Create `~/.config/containers/systemd/immich-analyze.container`:
+
+   ```ini
+   [Unit]
+   Description=Immich Analyze
+   Wants=network-online.target
+   After=network-online.target
+
+   [Container]
+   ContainerName=immich-analyze
+   Image=ghcr.io/upmcplanetracker/immich-analyze:latest
+   EnvironmentFile=%h/immich-analyze/immich-analyze.env
+   # Join the network your Immich and AI containers use, for example:
+   # Network=immich.network
+   NoNewPrivileges=true
+   DropCapability=all
+   HealthCmd=curl -fsS http://127.0.0.1:3000/health
+   HealthInterval=30s
+
+   [Service]
+   Restart=always
+   TimeoutStartSec=900
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+3. Start it:
+
+   ```bash
+   loginctl enable-linger "$USER"   # keep user services running after logout
+   systemctl --user daemon-reload
+   systemctl --user start immich-analyze.service
+   journalctl --user -u immich-analyze.service -f
+   ```
+
+The health check reports unhealthy after 120 seconds without activity. In `batch` mode with a slow model this can happen while an image is still being analyzed.
+
+### Docker Compose
 
 To integrate Immich Analyze into your Immich setup, use the following `docker-compose.yaml` file:
 
@@ -60,7 +165,7 @@ services:
     #           capabilities: [gpu]
 
   immich-analyze:
-    image: ghcr.io/timasoft/immich-analyze:main
+    image: ghcr.io/upmcplanetracker/immich-analyze:latest
     container_name: immich-analyze
     restart: unless-stopped
     volumes:
@@ -110,37 +215,18 @@ docker-compose up -d immich-analyze
 # docker-compose up -d ollama
 ```
 
-### Nix
-
-If you're using Nix or NixOS, you can build and run the application directly:
-
-**API mode:**
-```bash
-IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:timasoft/immich-analyze -- -c
-```
-
 ### From Source
 
-1. Install Rust toolchain:
-   ```bash
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   ```
+Needs a current stable Rust toolchain ([rustup](https://rustup.rs)) and a C compiler.
 
-2. Install the project:
-   ```bash
-   cargo install immich-analyze
-   ```
-
-3. Run the application:
-
-   **API mode:**
-   ```bash
-   IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze -c
-   ```
+```bash
+cargo install --locked --git https://github.com/upmcplanetracker/immich-analyze
+IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --combined
+```
 
 ## Configuration
 
-### Environment Variables (Docker)
+### Environment Variables (Container)
 
 #### Immich API Access Configuration
 
@@ -159,6 +245,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_MODEL_NAME` | Model name for image analysis | `qwen3-vl:4b-thinking-q4_K_M` |
 | `IMMICH_ANALYZE_PROMPT` | Prompt for generating image descriptions | *See below* |
 | `IMMICH_ANALYZE_ENRICH_PROMPT` | Enable prompt enrichment with asset metadata | `false` |
+| `IMMICH_ANALYZE_LIMIT_TAGS` | With prompt enrichment: maximum characters of tag text in the prompt, see [Tag limiting](#tag-limiting). `0` disables filtering and the limit | `300` |
 | `IMMICH_ANALYZE_API_POLL_INTERVAL` | API poll interval in seconds | `10` |
 | `IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS` | Monitor/combined mode: retries for an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff from the poll interval up to 1 hour. `0` disables retries | `5` |
 
@@ -170,7 +257,6 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_OVERWRITE_EXISTING` | If true, overwrite existing descriptions (alias for `--overwrite-policy all`) | `false` |
 | `IMMICH_ANALYZE_OVERWRITE_POLICY` | Overwrite policy: `none` (skip any with description), `all` (process everything), `missing-ai` (process only if no `[AI]...[/AI]` block). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING` | `none` |
 | `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, preserve human text outside `[AI]...[/AI]` blocks by only replacing the AI block. Incompatible with `--disable-ai-wrapper` | `false` |
-| `IMMICH_ANALYZE_LANG` | Interface language for the application (en, ru) | `en` |
 | `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `thumbnail` (lower resolution, faster), `preview` (higher resolution, slower) or `fullsize` (highest resolution, slowest) | `thumbnail` |
 | `IMMICH_ANALYZE_MAX_IMAGE_SIZE` | Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). `0` disables downscaling | `0` |
 | `IMMICH_ANALYZE_MAX_CONCURRENT` | Max concurrent AI requests | `4` |
@@ -190,7 +276,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 
 > **Default prompt**: `Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long.`
 
-> **Backwards Compatibility**: The deprecated `IMMICH_ANALYZE_OLLAMA_HOSTS` variable is still supported and will be automatically mapped to `IMMICH_ANALYZE_HOSTS` when `IMMICH_ANALYZE_INTERFACE=ollama`.
+> **Backwards Compatibility**: The deprecated `IMMICH_ANALYZE_OLLAMA_HOSTS` variable is still used when `IMMICH_ANALYZE_HOSTS` is not set.
 
 ### Command Line Arguments
 
@@ -214,6 +300,8 @@ Options:
           Immich API authentication key(s) (required). Provide multiple keys comma-separated for multi-user setups [env: IMMICH_API_KEY]
       --api-poll-interval <API_POLL_INTERVAL>
           API poll interval in seconds [default: 10]
+      --monitor-retry-attempts <MONITOR_RETRY_ATTEMPTS>
+          Monitor mode: how many times to retry an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff. 0 disables retries [env: IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS=] [default: 5]
       --thumbnail-size <THUMBNAIL_SIZE>
           Which Immich thumbnail rendition to analyze: thumbnail (lower resolution, faster; the default), preview (higher resolution, slower analysis) or fullsize (highest resolution, slowest) [default: thumbnail] [possible values: preview, thumbnail, fullsize]
       --max-image-size <MAX_IMAGE_SIZE>
@@ -236,14 +324,14 @@ Options:
           HTTP request timeout in seconds [default: 300]
       --prompt <PROMPT>
           Prompt for generating image description [default: "Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long."]
-      --lang <LANG>
-          Interface language (ru, en) [default: ""]
       --max-retries <MAX_RETRIES>
           Maximum number of retry attempts (0 = infinite) [default: 0]
       --retry-delay-seconds <RETRY_DELAY_SECONDS>
           Delay between retry cycles in seconds (fixed) [default: 5]
       --enrich-prompt
           Enable prompt enrichment with asset metadata (date, location, camera info)
+      --limit-tags <LIMIT_TAGS>
+          With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit [env: IMMICH_ANALYZE_LIMIT_TAGS=] [default: 300]
       --disable-ai-wrapper
           Disable [AI]...[/AI] wrapper around AI-generated description
       --no-final-output
@@ -349,6 +437,16 @@ immich-analyze \
   --no-final-output
 ```
 
+### Tag limiting
+
+Assets with very many tags can make an enriched prompt so long that the AI backend truncates it. With `IMMICH_ANALYZE_ENRICH_PROMPT=true`, the `Tags:` line is therefore limited (`IMMICH_ANALYZE_LIMIT_TAGS` / `--limit-tags`, default `300`):
+
+1. Tags that are entirely a date are dropped: `YYYY-MM-DD` (`2024-03-15`) and `YYYY/MonthName` (`2024/March`, full English month name). Tags such as `Summer 2024` are kept.
+2. Whole tags are added in their existing order while they fit. The limit counts characters, including the `, ` separators but not the `Tags: ` label. A tag that does not fit is skipped, never cut.
+3. If no tag remains, the `Tags:` line is left out.
+
+Set it to `0` to send every tag. Only the prompt changes: tags stored in Immich are not modified, and the existing description is not limited. `RUST_LOG=debug` logs how many tags were dropped for each asset.
+
 ### Logging
 
 Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
@@ -395,7 +493,7 @@ ollama pull qwen3-vl:4b-thinking-q4_K_M
 
 ## Architecture
 
-The application integrates with your Immich instance by analyzing preview images and storing generated descriptions. It supports multiple operation modes:
+The application integrates with your Immich instance by analyzing Immich thumbnail renditions and storing generated descriptions. It supports multiple operation modes:
 
 - **Batch Mode**: Process all existing images in your library
 - **Monitor Mode**: Automatically process new images as they're added to Immich
@@ -477,13 +575,17 @@ Remote providers sometimes permanently reject an image — for example returning
 
 To re-attempt blocked assets, run with `--overwrite-policy all` (not recommended because it will reanalyze ALL photos and overwrite their descriptions), or clear the marker descriptions in Immich.
 
-## TODO:
-- [x] Add llama.cpp support
-- [x] Add support for Immich API
-- [x] ~~Add waiting list~~ Add retry logic
-- [x] Rename ignore-existing option/variable to overwrite-existing
-- [x] Add support for multiple Immich API keys
-- [x] Add tests
-- [ ] Add JWT support
-- [ ] Add NixOS service module
-- [ ] Add video support
+## Development
+
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets -- -Dwarnings
+cargo test
+tests/entrypoint_test.sh
+```
+
+To publish an image, push a `v*` tag, then run the **Docker (manual, amd64)** workflow from the Actions tab.
+
+## License
+
+[GPL-3.0-or-later](LICENSE), the same license as the original project.

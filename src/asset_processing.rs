@@ -89,20 +89,17 @@ pub async fn process_assets_concurrently(
     assets: Vec<AssetRef>,
     immich_api_provider: &ApiProvider,
     args: &crate::args::Args,
-    locale: &str,
     progress: Arc<Mutex<Indicator>>,
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
         let prompt = args.prompt.clone();
         let progress_clone = Arc::clone(&progress);
-        let lang = locale.to_owned();
         let overwrite_policy = args.effective_overwrite_policy();
         let asset_id = asset.id;
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
-            rust_i18n::set_locale(&lang);
             mark_activity();
             let thumbnail_data = match immich_api_provider
                 .get_thumbnail_bytes(&asset_id, args.thumbnail_size)
@@ -136,33 +133,22 @@ pub async fn process_assets_concurrently(
                 args.enrich_prompt,
                 args.preserve_human,
                 args.disable_ai_wrapper,
-            );
+            )
+            .with_tag_limit(args.limit_tags);
 
             let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
-            match &result {
-                Err(
-                    AnalysisError::AlreadyProcessed { .. }
+            let skipped = matches!(
+                result,
+                Err(AnalysisError::AlreadyProcessed { .. }
                     | AnalysisError::AssetNotFound { .. }
-                    | AnalysisError::PermanentlyRejected { .. },
-                ) => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_dec_total(&rust_i18n::t!(
-                            "progress.skipped",
-                            asset_id = asset_id
-                        ));
-                }
-                _ => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.finished",
-                            asset_id = asset_id
-                        ));
-                }
-            }
+                    | AnalysisError::PermanentlyRejected { .. })
+            );
+            let message = if skipped {
+                rust_i18n::t!("progress.skipped", asset_id = asset_id)
+            } else {
+                rust_i18n::t!("progress.finished", asset_id = asset_id)
+            };
+            progress_clone.lock().await.set_message_and_inc(&message);
             (asset_id.to_string(), result)
         }
     }))

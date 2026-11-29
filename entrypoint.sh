@@ -1,143 +1,108 @@
 #!/bin/bash
-set -e
+# Container entry point: translates IMMICH_ANALYZE_* environment variables into
+# immich-analyze command line arguments, then replaces itself with the binary.
+#
+# IMMICH_API_URL, IMMICH_API_KEY, IMMICH_ANALYZE_API_KEY,
+# IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS and IMMICH_ANALYZE_LIMIT_TAGS are read
+# from the environment by the binary itself, so they are not turned into
+# arguments here.
+set -euo pipefail
 
-# Set log level for debugging
 export RUST_LOG="${RUST_LOG:-info}"
 
-# Validate required environment variables
-if [ -n "${IMMICH_ANALYZE_DATA_ACCESS_MODE:-}" ] && [ "${IMMICH_ANALYZE_DATA_ACCESS_MODE}" != "immich-api" ]; then
-    echo "ERROR: IMMICH_ANALYZE_DATA_ACCESS_MODE is outdated; remove it (Immich API mode is always used)"
-    exit 1
-fi
-
-if [ -z "${IMMICH_API_URL:-}" ] || [ -z "${IMMICH_API_KEY:-}" ]; then
-    echo "ERROR: IMMICH_API_URL and IMMICH_API_KEY must be set"
-    exit 1
-fi
-
-# Build safe arguments array
 args=()
 
-# Add mode
-MODE="${IMMICH_ANALYZE_MODE:-combined}"
-case "$MODE" in
-    monitor)
-        args+=("--monitor")
-        ;;
-    combined)
-        args+=("--combined")
-        ;;
-    batch)
-        # No mode flag needed — batch is the default
-        ;;
-    *)
-        echo "ERROR: IMMICH_ANALYZE_MODE must be one of: monitor, combined, batch (got: $MODE)"
-        exit 1
-        ;;
+# Prints an error and stops the container.
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+# add_value ENV_NAME FLAG: passes "FLAG value" when the variable is non-empty.
+add_value() {
+    local value="${!1:-}"
+    if [[ -n "$value" ]]; then
+        args+=("$2" "$value")
+    fi
+}
+
+# add_number ENV_NAME FLAG: like add_value, but only for non-negative integers.
+# Anything else is reported and skipped, leaving the binary's default in effect.
+add_number() {
+    local value="${!1:-}"
+    if [[ -z "$value" ]]; then
+        return
+    fi
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+        args+=("$2" "$value")
+    else
+        echo "WARNING: ignoring $1: not a non-negative integer (got: $value)" >&2
+    fi
+}
+
+# add_switch ENV_NAME TRIGGER FLAG: passes FLAG when the variable equals TRIGGER.
+add_switch() {
+    if [[ "${!1:-}" == "$2" ]]; then
+        args+=("$3")
+    fi
+}
+
+# --- Validation --------------------------------------------------------------
+if [[ -n "${IMMICH_ANALYZE_DATA_ACCESS_MODE:-}" && "${IMMICH_ANALYZE_DATA_ACCESS_MODE}" != "immich-api" ]]; then
+    die "IMMICH_ANALYZE_DATA_ACCESS_MODE is outdated; remove it (Immich API mode is always used)"
+fi
+
+if [[ -z "${IMMICH_API_URL:-}" || -z "${IMMICH_API_KEY:-}" ]]; then
+    die "IMMICH_API_URL and IMMICH_API_KEY must be set"
+fi
+
+# --- Mode --------------------------------------------------------------------
+mode="${IMMICH_ANALYZE_MODE:-combined}"
+case "$mode" in
+    monitor) args+=("--monitor") ;;
+    combined) args+=("--combined") ;;
+    batch) ;; # batch is the binary's default and has no flag
+    *) die "IMMICH_ANALYZE_MODE must be one of: monitor, combined, batch (got: $mode)" ;;
 esac
 
-# Add optional configuration safely
-if [ -n "$IMMICH_ANALYZE_INTERFACE" ]; then
-    args+=("--interface" "$IMMICH_ANALYZE_INTERFACE")
+# --- Options with values -----------------------------------------------------
+add_value IMMICH_ANALYZE_INTERFACE --interface
+if [[ -n "${IMMICH_ANALYZE_HOSTS:-}" ]]; then
+    add_value IMMICH_ANALYZE_HOSTS --hosts
+else
+    add_value IMMICH_ANALYZE_OLLAMA_HOSTS --hosts # deprecated name
+fi
+add_value IMMICH_ANALYZE_MODEL_NAME --model-name
+add_value IMMICH_ANALYZE_THUMBNAIL_SIZE --thumbnail-size
+add_value IMMICH_ANALYZE_PROMPT --prompt
+
+if [[ -n "${IMMICH_ANALYZE_OVERWRITE_POLICY:-}" ]]; then
+    add_value IMMICH_ANALYZE_OVERWRITE_POLICY --overwrite-policy
+else
+    add_switch IMMICH_ANALYZE_OVERWRITE_EXISTING true --overwrite-existing
 fi
 
-if [ -n "$IMMICH_ANALYZE_HOSTS" ]; then
-    args+=("--hosts" "$IMMICH_ANALYZE_HOSTS")
-elif [ -n "$IMMICH_ANALYZE_OLLAMA_HOSTS" ]; then
-    # Backwards compatibility
-    args+=("--hosts" "$IMMICH_ANALYZE_OLLAMA_HOSTS")
-fi
+# --- Switches ----------------------------------------------------------------
+add_switch IMMICH_ANALYZE_ENRICH_PROMPT true --enrich-prompt
+add_switch IMMICH_ANALYZE_PRESERVE_HUMAN true --preserve-human
+add_switch IMMICH_ANALYZE_DISABLE_AI_WRAPPER true --disable-ai-wrapper
+add_switch IMMICH_ANALYZE_NO_FINAL_OUTPUT true --no-final-output
+add_switch IMMICH_ANALYZE_WAIT_FOR_IMMICH false --no-wait-for-immich
+add_switch IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK false --no-preflight-model-check
 
-# api_key and IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS are read from env by clap - no need to pass explicitly
+# --- Numeric options ---------------------------------------------------------
+add_number IMMICH_ANALYZE_MAX_CONCURRENT --max-concurrent
+add_number IMMICH_ANALYZE_UNAVAILABLE_DURATION --unavailable-duration
+add_number IMMICH_ANALYZE_TIMEOUT --timeout
+add_number IMMICH_ANALYZE_HEALTH_PORT --health-port
+add_number IMMICH_ANALYZE_API_POLL_INTERVAL --api-poll-interval
+add_number IMMICH_ANALYZE_MAX_RETRIES --max-retries
+add_number IMMICH_ANALYZE_RETRY_DELAY_SECONDS --retry-delay-seconds
+add_number IMMICH_ANALYZE_WAIT_TIMEOUT --wait-timeout
+add_number IMMICH_ANALYZE_WAIT_RETRY_INTERVAL --wait-retry-interval
+add_number IMMICH_ANALYZE_MAX_IMAGE_SIZE --max-image-size
 
-if [ -n "$IMMICH_ANALYZE_MODEL_NAME" ]; then
-    args+=("--model-name" "$IMMICH_ANALYZE_MODEL_NAME")
-fi
+echo "Running immich-analyze with args: ${args[*]}"
 
-if [ -n "$IMMICH_ANALYZE_THUMBNAIL_SIZE" ]; then
-    args+=("--thumbnail-size" "$IMMICH_ANALYZE_THUMBNAIL_SIZE")
-fi
-
-if [ -n "$IMMICH_ANALYZE_PROMPT" ]; then
-    args+=("--prompt" "$IMMICH_ANALYZE_PROMPT")
-fi
-
-if [ -n "$IMMICH_ANALYZE_OVERWRITE_POLICY" ]; then
-    args+=("--overwrite-policy" "$IMMICH_ANALYZE_OVERWRITE_POLICY")
-elif [ "${IMMICH_ANALYZE_OVERWRITE_EXISTING:-false}" = "true" ]; then
-    args+=("--overwrite-existing")
-fi
-
-if [ -n "$IMMICH_ANALYZE_LANG" ]; then
-    args+=("--lang" "$IMMICH_ANALYZE_LANG")
-fi
-
-if [ "${IMMICH_ANALYZE_ENRICH_PROMPT:-false}" = "true" ]; then
-    args+=("--enrich-prompt")
-fi
-
-if [ "${IMMICH_ANALYZE_PRESERVE_HUMAN:-false}" = "true" ]; then
-    args+=("--preserve-human")
-fi
-
-if [ "${IMMICH_ANALYZE_DISABLE_AI_WRAPPER:-false}" = "true" ]; then
-    args+=("--disable-ai-wrapper")
-fi
-
-if [ "${IMMICH_ANALYZE_NO_FINAL_OUTPUT:-false}" = "true" ]; then
-    args+=("--no-final-output")
-fi
-
-if [[ "${IMMICH_ANALYZE_WAIT_FOR_IMMICH:-true}" = "false" ]]; then
-    args+=("--no-wait-for-immich")
-fi
-
-if [[ "${IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK:-true}" = "false" ]]; then
-    args+=("--no-preflight-model-check")
-fi
-
-# Numeric validations
-if [[ "$IMMICH_ANALYZE_MAX_CONCURRENT" =~ ^[0-9]+$ ]]; then
-    args+=("--max-concurrent" "$IMMICH_ANALYZE_MAX_CONCURRENT")
-fi
-
-if [[ "$IMMICH_ANALYZE_UNAVAILABLE_DURATION" =~ ^[0-9]+$ ]]; then
-    args+=("--unavailable-duration" "$IMMICH_ANALYZE_UNAVAILABLE_DURATION")
-fi
-
-if [[ "$IMMICH_ANALYZE_TIMEOUT" =~ ^[0-9]+$ ]]; then
-    args+=("--timeout" "$IMMICH_ANALYZE_TIMEOUT")
-fi
-
-if [[ "$IMMICH_ANALYZE_HEALTH_PORT" =~ ^[0-9]+$ ]]; then
-    args+=("--health-port" "$IMMICH_ANALYZE_HEALTH_PORT")
-fi
-
-if [[ "$IMMICH_ANALYZE_API_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
-    args+=("--api-poll-interval" "$IMMICH_ANALYZE_API_POLL_INTERVAL")
-fi
-
-if [[ "$IMMICH_ANALYZE_MAX_RETRIES" =~ ^[0-9]+$ ]]; then
-    args+=("--max-retries" "$IMMICH_ANALYZE_MAX_RETRIES")
-fi
-
-if [[ "$IMMICH_ANALYZE_RETRY_DELAY_SECONDS" =~ ^[0-9]+$ ]]; then
-    args+=("--retry-delay-seconds" "$IMMICH_ANALYZE_RETRY_DELAY_SECONDS")
-fi
-
-if [[ "$IMMICH_ANALYZE_WAIT_TIMEOUT" =~ ^[0-9]+$ ]]; then
-    args+=("--wait-timeout" "$IMMICH_ANALYZE_WAIT_TIMEOUT")
-fi
-
-if [[ "$IMMICH_ANALYZE_WAIT_RETRY_INTERVAL" =~ ^[0-9]+$ ]]; then
-    args+=("--wait-retry-interval" "$IMMICH_ANALYZE_WAIT_RETRY_INTERVAL")
-fi
-
-if [[ "$IMMICH_ANALYZE_MAX_IMAGE_SIZE" =~ ^[0-9]+$ ]]; then
-    args+=("--max-image-size" "$IMMICH_ANALYZE_MAX_IMAGE_SIZE")
-fi
-
-echo "Running immich-analyze with args: ${args[@]}"
-
-# Execute with proper signal handling
+# exec so the binary receives container signals directly.
 exec immich-analyze "${args[@]}"

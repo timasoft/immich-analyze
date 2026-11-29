@@ -25,20 +25,18 @@ fn counting_assets_updates_current_and_total() {
     assert_eq!(indicator.current, 2);
     assert_eq!(indicator.current_message, "finished asset 2");
 
-    indicator.set_message_and_dec_total("skipped asset 3");
-    assert_eq!(indicator.current, 2);
-    assert_eq!(indicator.total, 3);
+    indicator.set_message_and_inc("skipped asset 3");
+    assert_eq!(indicator.current, 3);
+    assert_eq!(indicator.total, 4, "the total never shrinks");
     assert_eq!(indicator.current_message, "skipped asset 3");
-
-    indicator.dec_total();
-    assert_eq!(indicator.total, 2);
 }
 
 #[test]
-fn counters_saturate_instead_of_underflowing() {
-    let mut indicator = Indicator::new(0, "All done");
+fn counters_saturate_instead_of_overflowing() {
+    let mut indicator = Indicator::new(u64::MAX, "All done");
+    indicator.current = u64::MAX;
 
-    indicator.dec_total();
+    indicator.inc();
 
-    assert_eq!(indicator.total, 0);
+    assert_eq!(indicator.current, u64::MAX);
 }

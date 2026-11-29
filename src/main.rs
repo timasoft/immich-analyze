@@ -10,10 +10,7 @@ use immich_analyze::{
     immich_api::ApiProvider,
     monitor,
     progress::Indicator,
-    utils::{
-        default_headers, determine_locale, format_error_chain, get_system_locale, init_logger,
-        validate_args,
-    },
+    utils::{default_headers, format_error_chain, init_logger, validate_args},
 };
 use log::{error, info};
 
@@ -26,16 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Timestamped logging for everything, including the user-facing messages below.
     init_logger();
 
-    let system_locale = get_system_locale();
-    let available_locales = rust_i18n::available_locales!();
     let args = Args::parse();
-
-    let final_locale = determine_locale(&args.lang, &system_locale, &available_locales);
-    rust_i18n::set_locale(&final_locale);
-    info!(
-        "{}",
-        rust_i18n::t!("autodetect.locale_selected", locale = final_locale)
-    );
 
     validate_args(&args)?;
 
@@ -115,17 +103,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.combined {
-        run_combined_mode(
-            args.clone(),
-            immich_api_provider,
-            &final_locale,
-            host_manager,
-        )
-        .await?;
+        run_combined_mode(args.clone(), immich_api_provider, host_manager).await?;
     } else if args.monitor {
-        run_monitor_mode(&args, immich_api_provider, &final_locale, host_manager).await?;
+        run_monitor_mode(&args, immich_api_provider, host_manager).await?;
     } else {
-        run_batch_mode(&args, &immich_api_provider, &final_locale, host_manager).await?;
+        run_batch_mode(&args, &immich_api_provider, host_manager).await?;
     }
 
     Ok(())
@@ -134,24 +116,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn run_combined_mode(
     args: Args,
     immich_api_provider: Arc<ApiProvider>,
-    locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     info!("{}", rust_i18n::t!("main.combined_mode_activated"));
     let batch_handle = {
         let args_clone = args.clone();
         let immich_api_provider_clone = Arc::clone(&immich_api_provider);
-        let locale_clone = locale.to_owned();
         let host_manager_clone = Arc::clone(&host_manager);
         tokio::spawn(async move {
             info!("{}", rust_i18n::t!("main.processing_existing_images"));
-            if let Err(err) = run_batch_mode(
-                &args_clone,
-                &immich_api_provider_clone,
-                &locale_clone,
-                host_manager_clone,
-            )
-            .await
+            if let Err(err) =
+                run_batch_mode(&args_clone, &immich_api_provider_clone, host_manager_clone).await
             {
                 error!(
                     "{}",
@@ -168,7 +143,7 @@ async fn run_combined_mode(
         "{}",
         rust_i18n::t!("main.monitor_mode_started_in_background")
     );
-    run_monitor_mode(&args, immich_api_provider, locale, host_manager).await?;
+    run_monitor_mode(&args, immich_api_provider, host_manager).await?;
     let _: Result<(), tokio::task::JoinError> = batch_handle.await;
     Ok(())
 }
@@ -176,7 +151,6 @@ async fn run_combined_mode(
 async fn run_monitor_mode(
     args: &Args,
     immich_api_provider: Arc<ApiProvider>,
-    locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     info!("{}", rust_i18n::t!("main.monitor_mode_activated"));
@@ -186,7 +160,7 @@ async fn run_monitor_mode(
         OverwritePolicy::MissingAi => info!("{}", rust_i18n::t!("main.missing_ai_enabled")),
         OverwritePolicy::None => {}
     }
-    let monitor_config = MonitorConfig::from_args(args, locale);
+    let monitor_config = MonitorConfig::from_args(args);
     monitor::run(
         immich_api_provider,
         &args.prompt,
@@ -200,7 +174,6 @@ async fn run_monitor_mode(
 async fn run_batch_mode(
     args: &Args,
     immich_api_provider: &ApiProvider,
-    locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let assets = immich_api_provider.get_assets().await?;
@@ -236,15 +209,9 @@ async fn run_batch_mode(
         &rust_i18n::t!("progress.processing_complete"),
     )));
 
-    let results = process_assets_concurrently(
-        assets,
-        immich_api_provider,
-        args,
-        locale,
-        progress,
-        host_manager,
-    )
-    .await;
+    let results =
+        process_assets_concurrently(assets, immich_api_provider, args, progress, host_manager)
+            .await;
 
     if !args.no_final_output {
         display_results(&results, args.max_concurrent > 1);

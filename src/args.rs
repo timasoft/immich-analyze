@@ -1,3 +1,4 @@
+use crate::prompt_enricher::DEFAULT_TAG_LIMIT;
 use clap::{Parser, ValueEnum};
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,9 +139,6 @@ pub struct Args {
         )
     )]
     pub prompt: String,
-    /// Interface language (ru, en)
-    #[arg(long, default_value = "")]
-    pub lang: String,
     /// Maximum number of retry attempts (0 = infinite)
     #[arg(long, default_value_t = 0)]
     pub max_retries: u32,
@@ -150,6 +148,10 @@ pub struct Args {
     /// Enable prompt enrichment with asset metadata (date, location, camera info)
     #[arg(long, default_value_t = false)]
     pub enrich_prompt: bool,
+    /// With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are
+    /// entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit
+    #[arg(long, env = "IMMICH_ANALYZE_LIMIT_TAGS", default_value_t = DEFAULT_TAG_LIMIT)]
+    pub limit_tags: usize,
     /// Disable `[AI]...[/AI]` wrapper around AI-generated description
     #[arg(long, default_value_t = false, conflicts_with = "preserve_human")]
     pub disable_ai_wrapper: bool,

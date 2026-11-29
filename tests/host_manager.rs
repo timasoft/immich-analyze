@@ -130,7 +130,7 @@ fn transient_and_unrelated_failures_are_not_permanent_blocks() {
 
 #[test]
 fn the_first_configured_host_is_used_while_everything_is_healthy() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
 
     assert_eq!(
         host_manager
@@ -142,7 +142,7 @@ fn the_first_configured_host_is_used_while_everything_is_healthy() {
 
 #[test]
 fn hosts_marked_unavailable_are_skipped() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable(HOST_A);
 
@@ -156,7 +156,7 @@ fn hosts_marked_unavailable_are_skipped() {
 
 #[test]
 fn the_least_recently_unavailable_host_is_tried_when_all_are_down() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable(HOST_B);
     std::thread::sleep(Duration::from_millis(5));
@@ -186,7 +186,7 @@ fn unavailability_expires_once_the_window_has_passed() {
 
 #[test]
 fn permanently_unavailable_hosts_are_never_selected_again() {
-    let host_manager = manager(&[HOST_A], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable_forever(HOST_A);
 
@@ -198,7 +198,7 @@ fn permanently_unavailable_hosts_are_never_selected_again() {
 
 #[test]
 fn permanent_unavailability_outranks_the_retry_fallback() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable_forever(HOST_A);
     host_manager.mark_host_unavailable(HOST_B);
@@ -213,7 +213,7 @@ fn permanent_unavailability_outranks_the_retry_fallback() {
 
 #[tokio::test]
 async fn missing_host_configuration_is_reported_instead_of_requested() {
-    let host_manager = manager(&[], Duration::from_secs(60));
+    let host_manager = manager(&[], Duration::from_mins(1));
 
     assert!(matches!(
         host_manager.get_available_host(),
@@ -229,7 +229,7 @@ async fn missing_host_configuration_is_reported_instead_of_requested() {
 
 #[tokio::test]
 async fn analysis_rejects_undecodable_images_before_contacting_any_host() {
-    let host_manager = manager(&[HOST_A], Duration::from_secs(60));
+    let host_manager = manager(&[HOST_A], Duration::from_mins(1));
 
     let error = host_manager
         .analyze_image(

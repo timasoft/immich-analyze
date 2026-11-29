@@ -1,56 +1,61 @@
-# Stage 1: Build application
+# ---- Stage 1: build ---------------------------------------------------------
 FROM rust:1.100-alpine AS builder
 
-RUN apk add --no-cache \
-    ca-certificates \
-    pkgconfig \
-    openssl-dev \
-    build-base
+# C toolchain for the crates that compile native code (aws-lc-sys, via rustls).
+# TLS is rustls only, so no OpenSSL headers are needed.
+RUN apk add --no-cache build-base
 
 WORKDIR /app
 
+# Compile the dependencies on their own, against empty crate roots, so this layer
+# stays cached until Cargo.toml or Cargo.lock change.
 COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && \
+    echo 'fn main() {}' > src/main.rs && \
+    touch src/lib.rs && \
+    cargo build --release --locked && \
+    rm -rf src
 
-RUN mkdir -p src && \
-    echo "fn main() {}" > src/main.rs
-
-RUN cargo fetch --locked
-
-COPY src/ ./src/
+# Build the application. `touch` makes sure cargo sees the real sources as newer
+# than the placeholder build above.
 COPY locales/ ./locales/
+COPY src/ ./src/
+RUN touch src/main.rs src/lib.rs && \
+    cargo build --release --locked
 
-RUN cargo build --release --locked
-
-# Stage 2: Final runtime image
+# ---- Stage 2: runtime -------------------------------------------------------
 FROM alpine:3.24
 
-# tzdata: log timestamps follow TZ (e.g. TZ=America/New_York); UTC when TZ is unset
+# bash: entrypoint.sh
+# ca-certificates: TLS trust store for HTTPS Immich / AI endpoints
+# curl: health check
+# tzdata: log timestamps follow TZ (e.g. TZ=America/New_York); UTC when unset
 RUN apk add --no-cache \
-    ca-certificates \
-    openssl \
-    curl \
     bash \
+    ca-certificates \
+    curl \
     tzdata
 
-RUN addgroup -S appuser && adduser -S appuser -G appuser
+RUN addgroup -S -g 10001 appuser && \
+    adduser -S -D -H -u 10001 -G appuser appuser
 
-COPY --from=builder --chown=appuser:appuser /app/target/release/immich-analyze /usr/local/bin/
-
-COPY --chown=appuser:appuser entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/entrypoint.sh
-
-WORKDIR /app
-RUN chown appuser:appuser /app
+# Owned by root and not writable by the runtime user.
+COPY --from=builder --chmod=0755 /app/target/release/immich-analyze /usr/local/bin/
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/
 
 ENV IMMICH_ANALYZE_HEALTH_PORT=3000
+# A port of 0 disables the health server, so the check passes in that case.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:${IMMICH_ANALYZE_HEALTH_PORT}/health
+    CMD test "${IMMICH_ANALYZE_HEALTH_PORT}" = "0" || curl -fsS "http://127.0.0.1:${IMMICH_ANALYZE_HEALTH_PORT}/health" || exit 1
 
-LABEL org.opencontainers.image.source="https://github.com/upmcplanetracker/immich-analyze"
-LABEL org.opencontainers.image.description="Immich image analysis service with AI-powered descriptions"
-LABEL org.opencontainers.image.version="0.6.1"
-LABEL org.opencontainers.image.authors="timasoft, upmcplanetracker"
+ARG VERSION=1.2.0
+LABEL org.opencontainers.image.title="immich-analyze" \
+      org.opencontainers.image.description="Immich image analysis service with AI-powered descriptions" \
+      org.opencontainers.image.source="https://github.com/upmcplanetracker/immich-analyze" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later" \
+      org.opencontainers.image.authors="timasoft, upmcplanetracker"
 
-USER appuser
+USER 10001:10001
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

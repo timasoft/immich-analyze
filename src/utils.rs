@@ -66,27 +66,6 @@ pub fn default_headers() -> HeaderMap {
     headers
 }
 
-/// Get system locale from environment variables
-#[must_use]
-pub fn get_system_locale() -> String {
-    std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .or_else(|_| std::env::var("LANG"))
-        .map_or_else(
-            |_| "en".to_owned(),
-            |locale_str| {
-                locale_str
-                    .split('.')
-                    .next()
-                    .unwrap_or("en")
-                    .split('_')
-                    .next()
-                    .unwrap_or("en")
-                    .to_lowercase()
-            },
-        )
-}
-
 static AI_BLOCK_PATTERN: OnceLock<Regex> = OnceLock::new();
 
 /// Returns the regex matching `[AI]...[/AI]` blocks in stored descriptions.
@@ -253,42 +232,6 @@ pub async fn build_final_description(
     } else {
         Ok(format!("{}\n\n{}", existing.trim(), ai_wrapped))
     }
-}
-
-#[must_use]
-pub fn determine_locale(
-    user_lang: &str,
-    system_locale: &str,
-    available_locales: &[Cow<'_, str>],
-) -> String {
-    if !user_lang.is_empty() {
-        let user_locale_lower = user_lang.to_lowercase();
-
-        if available_locales
-            .iter()
-            .any(|loc| loc.as_ref().eq_ignore_ascii_case(&user_locale_lower))
-        {
-            return user_locale_lower;
-        }
-
-        let available_locales_str = available_locales.join(", ");
-        warn!(
-            "{}",
-            rust_i18n::t!(
-                "autodetect.locale_not_supported",
-                locale = user_locale_lower,
-                available = available_locales_str
-            )
-        );
-    }
-
-    if available_locales
-        .iter()
-        .any(|loc| loc.as_ref().eq_ignore_ascii_case(system_locale))
-    {
-        return system_locale.to_owned();
-    }
-    "en".to_owned()
 }
 
 /// Validates argument combinations, reporting conflicts to the user.

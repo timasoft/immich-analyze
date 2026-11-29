@@ -25,7 +25,6 @@ fn server_errors_and_rate_limits_are_retried_while_client_errors_are_not() {
 
 #[test]
 fn transport_failures_describe_the_offending_asset() {
-    rust_i18n::set_locale("en");
     let asset = Uuid::from_u128(9);
 
     let with_asset = AnalysisError::HttpClientError {
@@ -47,8 +46,6 @@ fn transport_failures_describe_the_offending_asset() {
 
 #[test]
 fn missing_model_suggests_the_closest_match() {
-    rust_i18n::set_locale("en");
-
     let with_suggestion = AnalysisError::ModelNotFound {
         model: "qwen3-vl:4b".to_owned(),
         host: "http://localhost:11434".to_owned(),
@@ -72,7 +69,6 @@ fn missing_model_suggests_the_closest_match() {
 
 #[test]
 fn rejections_echo_the_provider_and_caller_input() {
-    rust_i18n::set_locale("en");
     let asset = Uuid::from_u128(11);
 
     let rejection = AnalysisError::ProviderRejected {

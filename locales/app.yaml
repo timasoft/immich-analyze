@@ -1,285 +1,191 @@
 _version: 2
 
-# Automatic locale detection
-autodetect.locale_selected:
-  en: " Using locale: EN"
-  ru: " Используется локаль: RU"
-autodetect.locale_not_supported:
-  en: " Specified locale '%{locale}' is not supported. Available locales: %{available}"
-  ru: " Указанная локаль '%{locale}' не поддерживается. Доступные локали: %{available}"
-
 # Main messages
 main.monitor_mode_activated:
   en: " Monitoring mode activated"
-  ru: " Активирован режим мониторинга папки"
 main.model_name:
   en: "  Model: %{name}"
-  ru: "  Модель: %{name}"
 main.max_concurrent:
   en: " Maximum concurrent requests: %{count}"
-  ru: " Максимум одновременных запросов: %{count}"
 main.timeout:
   en: " Request timeout: %{seconds} seconds"
-  ru: " Таймаут запросов: %{seconds} секунд"
 main.analysis_results:
   en: " Analysis results"
-  ru: " Результаты анализа"
 main.statistics:
   en: " Statistics"
-  ru: " Статистика"
 main.successful:
   en: " Successful: %{count}"
-  ru: " Успешно: %{count}"
 main.failed:
   en: " Failed: %{count}"
-  ru: " Ошибок: %{count}"
 main.skipped:
   en: " Skipped: %{count}"
-  ru: " Пропущено: %{count}"
 main.blocked:
   en: "󰂭 Permanently blocked: %{count}"
-  ru: "󰂭 Навсегда заблокировано: %{count}"
 main.blocked_hint:
   en: " Run with --overwrite-policy all to re-attempt blocked assets"
-  ru: " Запустите с --overwrite-policy all, чтобы повторить попытку для заблокированных ассетов"
 main.total_processed:
   en: " Total processed: %{count}"
-  ru: " Всего обработано: %{count}"
 main.error_recommendations:
   en: " Error recommendations"
-  ru: " Рекомендации по ошибкам"
 main.ignore_existing_enabled:
   en: " Ignore existing asset descriptions mode enabled"
-  ru: " Включен режим игнорирования существующих описаний ассетов"
 main.missing_ai_enabled:
   en: " Processing assets without [AI] block (skipping those with AI descriptions)"
-  ru: " Обработка ассетов без блока [AI] (пропускаем те, у которых есть AI-описание)"
 main.asset_already_described:
   en: " Asset %{asset_id} already has a description. Skipping."
-  ru: " Ассет %{asset_id} уже имеет описание. Пропускаем."
 main.images_to_process:
   en: " Images to process: %{count}"
-  ru: " Изображений для обработки: %{count}"
 main.combined_mode_activated:
   en: " Combined mode activated: processing existing images then monitoring for new ones"
-  ru: " Активирован комбинированный режим: обработка существующих изображений, затем мониторинг новых"
 main.asset_descriptions_updated:
   en: " All updates completed"
-  ru: " Все обновления завершены"
 main.immich_api_connected:
   en: " Connected to Immich API: %{api_url} (using %{key_count} API key(s))"
-  ru: " Подключено к Immich API: %{api_url} (используется %{key_count} ключ(ей) API)"
 main.processing_existing_images:
   en: " Processing existing images..."
-  ru: " Обработка существующих изображений..."
 main.batch_mode_completed:
   en: " Batch mode completed successfully"
-  ru: " Batch режим успешно завершен"
 main.monitor_mode_started_in_background:
   en: " Monitor mode started in background"
-  ru: " Режим мониторинга запущен в фоновом режиме"
 
 # Progress
 progress.processing:
   en: " Processing: %{asset_id}"
-  ru: " Обрабатывается: %{asset_id}"
 progress.skipped:
   en: " Skipped: %{asset_id}"
-  ru: " Пропущено: %{asset_id}"
 progress.error:
   en: " Error processing %{asset_id}: %{error}"
-  ru: " Ошибка обработки %{asset_id}: %{error}"
 progress.finished:
   en: " Finished processing: %{asset_id}"
-  ru: " Обработка завершена: %{asset_id}"
 progress.processing_complete:
   en: " Processing completed"
-  ru: " Обработка завершена"
 
 # Status indicators
 status.success:
   en: ""
-  ru: ""
 status.error:
   en: ""
-  ru: ""
 status.skipped:
   en: ""
-  ru: ""
 status.blocked:
   en: "󰂭"
-  ru: "󰂭"
 
 # Recommendations
 recommendation.check_service_status:
   en: " Check that AI service is running (Ollama or llama.cpp server)"
-  ru: " Проверьте, что ИИ сервис запущен (Ollama или llama.cpp сервер)"
 recommendation.check_file_sizes:
   en: " Check image sizes - too large files may cause errors"
-  ru: " Проверьте размер изображений - слишком большие файлы могут вызывать ошибки"
 recommendation.reduce_concurrency:
   en: " Try reducing max_concurrent if errors are related to overload"
-  ru: " Попробуйте уменьшить max_concurrent если ошибки связаны с перегрузкой"
 recommendation.use_monitor_mode:
   en: " For automatic processing of new assets, run with -m parameter"
-  ru: " Для автоматической обработки новых ассетов запустите с параметром -m"
 recommendation.check_ai_servers:
   en: " Check that all AI servers are accessible and responsive"
-  ru: " Проверьте, что все ИИ серверы доступны и отвечают"
 
 # Monitoring mode
 monitor.api_monitoring_started:
   en: " Started monitoring via Immich API"
-  ru: " Начат мониторинг через Immich API"
 monitor.stop_instructions:
   en: " To stop, press Ctrl+C"
-  ru: " Для остановки нажмите Ctrl+C"
 monitor.stop_signal_received:
   en: " Received %{signal} signal. Stopping monitoring..."
-  ru: " Получен сигнал %{signal}. Остановка мониторинга..."
 monitor.stopping_monitoring:
   en: " Stopping monitoring..."
-  ru: " Остановка мониторинга..."
 monitor.asset_detected:
   en: " New asset detected: %{asset_id}"
-  ru: " Обнаружен новый ассет: %{asset_id}"
 monitor.api_asset_queued:
   en: " Queued for processing: %{asset_id}"
-  ru: " Поставлен в очередь для обработки: %{asset_id}"
 monitor.asset_already_described:
   en: " Asset %{asset_id} already has a description. Skipping."
-  ru: " Ассет %{asset_id} уже имеет описание. Пропускаем."
 monitor.processing_success:
   en: " Successfully processed: %{asset_id}"
-  ru: " Успешно обработан: %{asset_id}"
 monitor.description_updated:
   en: " Description updated for: %{asset_id}"
-  ru: " Описание обновлено для: %{asset_id}"
 
 # Wait for Immich
 main.waiting_for_immich:
   en: " Waiting for Immich to become available (timeout: %{timeout}s)..."
-  ru: " Ожидание доступности Immich (таймаут: %{timeout}с)..."
 main.immich_ready:
   en: " Immich is ready"
-  ru: " Immich готов"
 
 # Asset messages
 error.asset_not_found_in_library:
   en: " Asset %{asset_id} does not exist in the Immich library"
-  ru: " Ассет %{asset_id} не существует в библиотеке Immich"
 
 # Host manager messages
 host_manager.host_marked_unavailable:
   en: " %{host} marked as temporarily unavailable"
-  ru: " %{host} помечен как временно недоступный"
 host_manager.host_marked_permanently_unavailable:
   en: " %{host} marked as permanently unavailable (model not found)"
-  ru: " %{host} помечен как постоянно недоступный (модель не найдена)"
 
 # Error messages
 error.empty_file:
   en: " Empty file: %{asset_id}"
-  ru: " Пустой файл изображения: %{asset_id}"
 error.http_error_with_details_for_assets_list:
   en: " HTTP error %{status} for assets list. Response: %{response}"
-  ru: " HTTP ошибка %{status} для списка ассетов. Ответ: %{response}"
 error.http_error_with_details_for_models_list:
   en: " HTTP error %{status} for models list. Response: %{response}"
-  ru: " HTTP ошибка %{status} для списка моделей. Ответ: %{response}"
 error.http_error_with_details_for_test_completion:
   en: " HTTP error %{status} for test completion. Response: %{response}"
-  ru: " HTTP ошибка %{status} для тестового запроса. Ответ: %{response}"
 error.http_error_with_details_for_asset:
   en: " HTTP error %{status} for asset %{asset_id}. Response: %{response}"
-  ru: " HTTP ошибка %{status} для ассета %{asset_id}. Ответ: %{response}"
 error.empty_response:
   en: " Model returned empty description for asset %{asset_id}"
-  ru: " Модель вернула пустое описание для ассета %{asset_id}"
 error.json_parsing_with_details_for_assets_list:
   en: " JSON parsing error for assets list: %{error}"
-  ru: " Ошибка парсинга JSON для списка ассетов: %{error}"
 error.json_parsing_with_details_for_models_list:
   en: " JSON parsing error for models list: %{error}"
-  ru: " Ошибка парсинга JSON для списка моделей: %{error}"
 error.json_parsing_with_details_for_test_completion:
   en: " JSON parsing error for test completion: %{error}"
-  ru: " Ошибка парсинга JSON для тестового запроса: %{error}"
 error.json_parsing_with_details_for_asset:
   en: " JSON parsing error for %{asset_id}: %{error}"
-  ru: " Ошибка парсинга JSON для %{asset_id}: %{error}"
 error.critical_processing_error:
   en: " Critical processing error for %{asset_id}"
-  ru: " Критическая ошибка обработки %{asset_id}"
 error.incompatible_flags:
   en: " Incompatible command line flags detected"
-  ru: " Обнаружены несовместимые флаги командной строки"
 error.combined_monitor_conflict:
   en: "  Combined mode (-c) and monitoring mode (-m) cannot be used simultaneously"
-  ru: "  Комбинированный режим (-c) и режим мониторинга (-m) не могут использоваться одновременно"
 error.use_combined_or_monitor:
   en: "  Choose either combined mode (-c) OR monitoring mode (-m), but not both"
-  ru: "  Выберите либо комбинированный режим (-c), ЛИБО режим мониторинга (-m), но не оба сразу"
 error.batch_mode_failed:
   en: " Batch mode failed: %{error}"
-  ru: " Batch режим завершился с ошибкой: %{error}"
 error.no_hosts_configured:
   en: " No AI service hosts are configured"
-  ru: " Не настроены ИИ сервисы (хосты)"
 warning.disable_ai_wrapper_missing_ai:
   en: " --disable-ai-wrapper with --overwrite-policy missing-ai will re-analyze every asset (no [AI] tag to detect)"
-  ru: " --disable-ai-wrapper с --overwrite-policy missing-ai будет каждый раз переанализировать все ассеты (нет тега [AI] для обнаружения)"
 error.all_hosts_unavailable:
   en: " All servers are unavailable. Cannot process image."
-  ru: " Все серверы недоступны. Невозможно обработать изображение."
 error.ai_request_timeout:
   en: " AI service request timed out"
-  ru: " Таймаут запроса к ИИ сервису"
 error.model_not_found:
   en: "AI service %{host} does not serve model '%{model}'"
-  ru: "ИИ сервис %{host} не предоставляет модель '%{model}'"
 error.did_you_mean:
   en: "Did you mean '%{model}'?"
-  ru: "Возможно, вы имели в виду '%{model}'?"
 error.model_preflight_check_failed:
   en: "AI model preflight check failed: %{error}"
-  ru: "Предварительная проверка ИИ модели не пройдена: %{error}"
 error.ai_host_connection_failed:
   en: "Failed to connect to AI service host: %{error}"
-  ru: "Не удалось подключиться к ИИ сервису: %{error}"
 error.ai_host_connection_failed_for_asset:
   en: "Failed to connect to AI service host for asset %{asset_id}: %{error}"
-  ru: "Не удалось подключиться к ИИ сервису для ассета %{asset_id}: %{error}"
 error.immich_connection_failed:
   en: "Failed to connect to Immich: %{error}"
-  ru: "Не удалось подключиться к Immich: %{error}"
 error.immich_connection_failed_for_asset:
   en: "Failed to connect to Immich for asset %{asset_id}: %{error}"
-  ru: "Не удалось подключиться к Immich для ассета %{asset_id}: %{error}"
 immich.key_listing_summary:
   en: "Immich key #%{key}: %{total} assets listed (%{new} new, %{shared} also visible to an earlier key)"
-  ru: "Ключ Immich #%{key}: найдено ассетов: %{total} (новых: %{new}, уже видимых через предыдущий ключ: %{shared})"
 immich.key_listing_failed:
   en: "Immich key #%{key}: asset listing failed, continuing with the other keys: %{error}"
-  ru: "Ключ Immich #%{key}: не удалось получить список ассетов, продолжаем с другими ключами: %{error}"
 monitor.retry_scheduled:
   en: "Asset %{asset_id} failed, retry %{attempt}/%{max} in %{delay}s: %{error}"
-  ru: "Ошибка обработки ассета %{asset_id}, повтор %{attempt}/%{max} через %{delay} с: %{error}"
 monitor.retry_started:
   en: "Retrying asset %{asset_id} (retry %{attempt}/%{max})"
-  ru: "Повторная обработка ассета %{asset_id} (повтор %{attempt}/%{max})"
 monitor.retry_giving_up:
   en: "Asset %{asset_id} failed %{attempts} times, giving up until restart: %{error}"
-  ru: "Ассет %{asset_id} не обработан после %{attempts} попыток, пропускаем до перезапуска: %{error}"
 error.invalid_config:
   en: "Invalid configuration: %{error}"
-  ru: "Некорректная конфигурация: %{error}"
 error.invalid_api_key:
   en: "Invalid API key"
-  ru: "Некорректный ключ API"
 error.provider_rejected:
   en: "󰂭 AI provider rejected the request (HTTP %{status}) for asset %{asset_id}: %{message}"
-  ru: "󰂭 ИИ-провайдер отклонил запрос (HTTP %{status}) для ассета %{asset_id}: %{message}"
 error.permanently_rejected:
   en: "󰂭 Asset %{asset_id} was permanently rejected by the AI provider: %{reason}"
-  ru: "󰂭 Ассет %{asset_id} был навсегда отклонен ИИ-провайдером: %{reason}"

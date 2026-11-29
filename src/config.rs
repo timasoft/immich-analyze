@@ -2,6 +2,7 @@ use crate::{
     args::{Args, OverwritePolicy, ThumbnailSize},
     host_manager::HostManager,
     immich_api::ApiProvider,
+    prompt_enricher::DEFAULT_TAG_LIMIT,
 };
 
 #[derive(Debug, Clone)]
@@ -10,11 +11,12 @@ use crate::{
     reason = "a config type in the `config` module reads better with the `Config` suffix"
 )]
 pub struct MonitorConfig {
-    pub lang: String,
     pub overwrite_policy: OverwritePolicy,
     pub api_poll_interval: u32,
     pub monitor_retry_attempts: u32,
     pub enrich_prompt: bool,
+    /// Maximum characters of tag text in an enriched prompt (`--limit-tags`).
+    pub tag_limit: usize,
     pub preserve_human: bool,
     pub disable_ai_wrapper: bool,
     pub thumbnail_size: ThumbnailSize,
@@ -24,13 +26,13 @@ pub struct MonitorConfig {
 
 impl MonitorConfig {
     #[must_use]
-    pub fn from_args(args: &Args, lang: &str) -> Self {
+    pub fn from_args(args: &Args) -> Self {
         Self {
-            lang: lang.to_owned(),
             overwrite_policy: args.effective_overwrite_policy(),
             api_poll_interval: args.api_poll_interval,
             monitor_retry_attempts: args.monitor_retry_attempts,
             enrich_prompt: args.enrich_prompt,
+            tag_limit: args.limit_tags,
             preserve_human: args.preserve_human,
             disable_ai_wrapper: args.disable_ai_wrapper,
             thumbnail_size: args.thumbnail_size,
@@ -46,6 +48,8 @@ pub struct ProcessingContext<'a> {
     pub host_manager: &'a HostManager,
     pub overwrite_policy: OverwritePolicy,
     pub enrich_prompt: bool,
+    /// Maximum characters of tag text in an enriched prompt; `0` means unlimited.
+    pub tag_limit: usize,
     pub preserve_human: bool,
     pub disable_ai_wrapper: bool,
 }
@@ -67,8 +71,16 @@ impl<'a> ProcessingContext<'a> {
             host_manager,
             overwrite_policy,
             enrich_prompt,
+            tag_limit: DEFAULT_TAG_LIMIT,
             preserve_human,
             disable_ai_wrapper,
         }
+    }
+
+    /// Replaces the default tag limit, see [`crate::prompt_enricher::PromptContext::selected_tags`].
+    #[must_use]
+    pub const fn with_tag_limit(mut self, tag_limit: usize) -> Self {
+        self.tag_limit = tag_limit;
+        self
     }
 }

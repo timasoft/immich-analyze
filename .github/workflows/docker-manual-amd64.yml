@@ -2,7 +2,7 @@ name: Docker (manual, amd64)
 
 # Manually build the image for linux/amd64 from a git tag and push it to GHCR.
 # By default the newest v* tag (by version order) is built; set `tag` to build a specific one.
-# Pushes :<tag> (e.g. v0.6.2), :<version> (0.6.2) and, unless disabled, :latest.
+# Pushes :<tag> (e.g. v1.2.0), :<version> (1.2.0) and, unless disabled, :latest.
 
 on:
   workflow_dispatch:
@@ -53,7 +53,7 @@ jobs:
           else
             tag="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
             if [ -z "${tag}" ]; then
-              echo "::error::No v* tags found. Create one first (e.g. git tag v0.6.2 && git push origin v0.6.2)"
+              echo "::error::No v* tags found. Create one first (e.g. git tag v1.2.0 && git push origin v1.2.0)"
               exit 1
             fi
           fi
