@@ -78,6 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 key_count = args.immich_api_keys.len().to_string()
             )
         );
+        provider.resolve_key_names().await;
         Arc::new(provider)
     };
 

@@ -255,9 +255,11 @@ fn is_not_found(status: StatusCode, body: &str) -> bool {
         || (status == StatusCode::BAD_REQUEST && body.contains("Not found"))
 }
 
-/// 1-based key number for log messages (never log the key itself).
-const fn key_no(index: usize) -> usize {
-    index.saturating_add(1)
+/// Response of `GET /api/users/me` (only the field used for log labels).
+#[derive(Debug, Deserialize)]
+struct MyUser {
+    #[serde(default)]
+    name: String,
 }
 
 async fn read_error_body(response: Response) -> String {
@@ -280,6 +282,9 @@ pub struct ApiProvider {
     base_url: Url,
     /// Learned asset → key routing, shared between clones.
     routing: Arc<Mutex<KeyRouting>>,
+    /// Immich user name behind each key (same order as `clients`), filled by
+    /// [`Self::resolve_key_names`]; `None` until resolved or when the lookup failed.
+    key_names: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl std::fmt::Debug for ApiProvider {
@@ -334,11 +339,82 @@ impl ApiProvider {
             });
         }
 
+        let key_names = Arc::new(Mutex::new(vec![None; clients.len()]));
         Ok(Self {
             clients,
             base_url,
             routing: Arc::default(),
+            key_names,
         })
+    }
+
+    /// Log label for `key`: its 1-based number plus the owner's name once known,
+    /// e.g. `1 (Eric)` or just `2`. Never contains the key itself.
+    #[must_use]
+    pub fn key_label(&self, key: usize) -> String {
+        let number = key.saturating_add(1);
+        let names = self
+            .key_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        names
+            .get(key)
+            .and_then(Option::as_deref)
+            .map_or_else(|| number.to_string(), |name| format!("{number} ({name})"))
+    }
+
+    /// Looks up the Immich user behind every key via `GET /api/users/me`, so log lines can
+    /// name the person (`key #1 (Eric)`). Best-effort: a key whose lookup fails — typically
+    /// because it lacks the `user.read` permission — keeps its plain number.
+    pub async fn resolve_key_names(&self) {
+        let Ok(url) = self.endpoint("/api/users/me") else {
+            return;
+        };
+        for (key, client) in self.clients.iter().enumerate() {
+            let number = key.saturating_add(1);
+            let name = match client.get(url.clone()).send().await {
+                Ok(response) if response.status().is_success() => {
+                    match response.json::<MyUser>().await {
+                        Ok(user) if !user.name.trim().is_empty() => {
+                            Some(user.name.trim().to_owned())
+                        }
+                        Ok(_) => None,
+                        Err(err) => {
+                            warn!(
+                                "Immich key #{number}: could not parse its user: {}",
+                                format_error_chain(&err)
+                            );
+                            None
+                        }
+                    }
+                }
+                Ok(response) => {
+                    warn!(
+                        "Immich key #{number}: could not read its user name (HTTP {}); grant the key the `user.read` permission to show names in logs",
+                        response.status()
+                    );
+                    None
+                }
+                Err(err) => {
+                    warn!(
+                        "Immich key #{number}: user lookup failed: {}",
+                        format_error_chain(&err)
+                    );
+                    None
+                }
+            };
+            if let Some(user_name) = name {
+                info!("Immich key #{number} belongs to {user_name}");
+                if let Some(slot) = self
+                    .key_names
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_mut(key)
+                {
+                    *slot = Some(user_name);
+                }
+            }
+        }
     }
 
     /// Locks the routing table; a poisoned lock is recovered (the table is only a hint).
@@ -373,7 +449,10 @@ impl ApiProvider {
             .filter(|owner| routing.user_keys.insert(*owner, key) != Some(key));
         drop(guard);
         if let Some(owner) = learned {
-            debug!("Immich user {owner} is served by key #{}", key_no(key));
+            debug!(
+                "Immich user {owner} is served by key #{}",
+                self.key_label(key)
+            );
         }
     }
 
@@ -400,7 +479,7 @@ impl ApiProvider {
                     let body = read_error_body(response).await;
                     debug!(
                         "Immich key #{}: HTTP {status} for asset {asset_id}: {body}",
-                        key_no(key)
+                        self.key_label(key)
                     );
                     let not_found = is_not_found(status, &body);
                     failures.record(
@@ -416,7 +495,7 @@ impl ApiProvider {
                     let error = format_error_chain(&err);
                     debug!(
                         "Immich key #{}: request for asset {asset_id} failed: {error}",
-                        key_no(key)
+                        self.key_label(key)
                     );
                     failures.record(
                         AnalysisError::ImmichConnectionError {
@@ -601,7 +680,7 @@ impl ApiProvider {
                     );
                     let summary = rust_i18n::t!(
                         "immich.key_listing_summary",
-                        key = key_no(key),
+                        key = self.key_label(key),
                         total = total,
                         new = new,
                         shared = total.saturating_sub(new)
@@ -618,7 +697,7 @@ impl ApiProvider {
                         "{}",
                         rust_i18n::t!(
                             "immich.key_listing_failed",
-                            key = key_no(key),
+                            key = self.key_label(key),
                             error = err.user_message()
                         )
                     );
