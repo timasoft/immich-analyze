@@ -143,3 +143,11 @@ fn monitor_config_keeps_the_disabled_ai_wrapper_flag() {
     assert!(config.disable_ai_wrapper);
     assert!(!config.preserve_human);
 }
+
+/// With no `--thumbnail-size`, the small `thumbnail` rendition is used, keeping AI payloads small.
+#[test]
+fn thumbnail_size_defaults_to_thumbnail() {
+    let args = parse(&[]);
+    assert_eq!(args.thumbnail_size, ThumbnailSize::Thumbnail);
+    assert_eq!(ThumbnailSize::default(), ThumbnailSize::Thumbnail);
+}

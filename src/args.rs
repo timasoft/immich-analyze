@@ -12,9 +12,9 @@ pub enum Interface {
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThumbnailSize {
     /// Preview rendition (higher resolution, slower analysis)
-    #[default]
     Preview,
-    /// Thumbnail rendition (lower resolution, faster analysis)
+    /// Thumbnail rendition (lower resolution, faster analysis; the default)
+    #[default]
     Thumbnail,
     /// Fullsize rendition (highest resolution, slowest analysis)
     Fullsize,
@@ -87,10 +87,10 @@ pub struct Args {
         default_value_t = 5
     )]
     pub monitor_retry_attempts: u32,
-    /// Which Immich thumbnail rendition to analyze: preview (higher
-    /// resolution, slower analysis), thumbnail (lower resolution, faster)
-    /// or fullsize (highest resolution, slowest)
-    #[arg(long, value_enum, default_value = "preview")]
+    /// Which Immich thumbnail rendition to analyze: thumbnail (lower
+    /// resolution, faster; the default), preview (higher resolution, slower
+    /// analysis) or fullsize (highest resolution, slowest)
+    #[arg(long, value_enum, default_value_t = ThumbnailSize::Thumbnail)]
     pub thumbnail_size: ThumbnailSize,
     /// Downscale images whose longest edge exceeds this many pixels before sending
     /// them to the AI service (preserves aspect ratio). 0 disables downscaling

@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
-    sync::mpsc as tokio_mpsc,
+    sync::{Semaphore, mpsc as tokio_mpsc},
     time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
@@ -188,6 +188,7 @@ pub async fn run(
         host_manager,
         processing_assets: Arc::default(),
         retries: Arc::default(),
+        slots: Arc::new(Semaphore::new(config.max_concurrent)),
     };
 
     info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
@@ -241,6 +242,9 @@ struct BackgroundCtx {
     processing_assets: Arc<Mutex<HashSet<Uuid>>>,
     /// Assets waiting for another attempt after a transient failure.
     retries: Arc<Mutex<HashMap<Uuid, RetryState>>>,
+    /// Caps how many assets are downloaded and analyzed at once (`--max-concurrent`).
+    /// Without it every new asset and due retry would hit the AI service simultaneously.
+    slots: Arc<Semaphore>,
 }
 
 /// Locks a bookkeeping set; a poisoned lock is recovered because the data stays consistent
@@ -352,7 +356,10 @@ fn spawn_due_retries(config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
 
 /// Spawns a background task that processes `asset_id`.
 ///
-/// Returns `false` (and does nothing) if the asset is already being processed.
+/// The task waits for a free slot in [`BackgroundCtx::slots`] before downloading the thumbnail,
+/// so at most `max_concurrent` assets are in flight; the rest queue cheaply (no image held).
+///
+/// Returns `false` (and does nothing) if the asset is already being processed or queued.
 fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uuid) -> bool {
     if !lock(&bg_ctx.processing_assets).insert(asset_id) {
         return false;
@@ -362,6 +369,11 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
     let task_config = config.clone();
     tokio::spawn(async move {
         rust_i18n::set_locale(&task_config.lang);
+        // The semaphore is never closed, so acquiring only fails if that invariant breaks.
+        let Ok(_permit) = Arc::clone(&task_ctx.slots).acquire_owned().await else {
+            lock(&task_ctx.processing_assets).remove(&asset_id);
+            return;
+        };
         let result = process_monitored_asset(&task_config, &task_ctx, asset_id).await;
         lock(&task_ctx.processing_assets).remove(&asset_id);
         record_outcome(&task_config, &task_ctx, asset_id, result);
@@ -464,4 +476,84 @@ fn record_outcome(
             error = err.user_message()
         )
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{OverwritePolicy, ThumbnailSize};
+    use std::num::NonZeroU32;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    fn monitor_config(max_concurrent: usize) -> MonitorConfig {
+        MonitorConfig {
+            lang: "en".to_owned(),
+            overwrite_policy: OverwritePolicy::All,
+            api_poll_interval: 10,
+            monitor_retry_attempts: 0,
+            enrich_prompt: false,
+            preserve_human: false,
+            disable_ai_wrapper: false,
+            thumbnail_size: ThumbnailSize::Thumbnail,
+            max_concurrent,
+        }
+    }
+
+    /// Monitor mode must start at most `max_concurrent` assets at once, however many are queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn monitor_mode_caps_in_flight_assets_at_max_concurrent() {
+        let immich = MockServer::start().await;
+        // Slow thumbnail downloads keep every started task "in flight" while we count.
+        Mock::given(method("GET"))
+            .and(path_regex("^/api/assets/[^/]+/thumbnail$"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(800)))
+            .mount(&immich)
+            .await;
+
+        let config = monitor_config(2);
+        let bg_ctx = BackgroundCtx {
+            immich_api_provider: Arc::new(
+                ApiProvider::new(&immich.uri(), &["key".to_owned()]).expect("valid provider"),
+            ),
+            prompt: "describe".to_owned(),
+            host_manager: Arc::new(HostManager::new(
+                vec!["http://127.0.0.1:9".to_owned()],
+                crate::args::Interface::Ollama,
+                reqwest::Client::new(),
+                "test-model".to_owned(),
+                1,
+                NonZeroU32::new(1),
+                Duration::from_millis(1),
+                Duration::from_mins(1),
+                None,
+                0,
+            )),
+            processing_assets: Arc::default(),
+            retries: Arc::default(),
+            slots: Arc::new(Semaphore::new(config.max_concurrent)),
+        };
+
+        for id in 1..=6_u128 {
+            assert!(spawn_processing(&config, &bg_ctx, Uuid::from_u128(id)));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let started = immich
+            .received_requests()
+            .await
+            .expect("request recording enabled")
+            .len();
+        assert_eq!(
+            started, 2,
+            "only max_concurrent downloads may start at once"
+        );
+        assert_eq!(
+            lock(&bg_ctx.processing_assets).len(),
+            6,
+            "the rest stay queued"
+        );
+    }
 }

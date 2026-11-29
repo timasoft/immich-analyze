@@ -18,6 +18,8 @@ pub struct MonitorConfig {
     pub preserve_human: bool,
     pub disable_ai_wrapper: bool,
     pub thumbnail_size: ThumbnailSize,
+    /// Maximum number of assets processed at once (same `--max-concurrent` as batch mode).
+    pub max_concurrent: usize,
 }
 
 impl MonitorConfig {
@@ -32,6 +34,7 @@ impl MonitorConfig {
             preserve_human: args.preserve_human,
             disable_ai_wrapper: args.disable_ai_wrapper,
             thumbnail_size: args.thumbnail_size,
+            max_concurrent: args.max_concurrent.max(1),
         }
     }
 }

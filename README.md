@@ -171,7 +171,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_OVERWRITE_POLICY` | Overwrite policy: `none` (skip any with description), `all` (process everything), `missing-ai` (process only if no `[AI]...[/AI]` block). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING` | `none` |
 | `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, preserve human text outside `[AI]...[/AI]` blocks by only replacing the AI block. Incompatible with `--disable-ai-wrapper` | `false` |
 | `IMMICH_ANALYZE_LANG` | Interface language for the application (en, ru) | `en` |
-| `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `preview` (higher resolution, slower), `thumbnail` (lower resolution, faster) or `fullsize` (highest resolution, slowest) | `preview` |
+| `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `thumbnail` (lower resolution, faster), `preview` (higher resolution, slower) or `fullsize` (highest resolution, slowest) | `thumbnail` |
 | `IMMICH_ANALYZE_MAX_IMAGE_SIZE` | Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). `0` disables downscaling | `0` |
 | `IMMICH_ANALYZE_MAX_CONCURRENT` | Max concurrent AI requests | `4` |
 | `IMMICH_ANALYZE_UNAVAILABLE_DURATION` | Host availability check interval in seconds | `60` |
@@ -215,7 +215,7 @@ Options:
       --api-poll-interval <API_POLL_INTERVAL>
           API poll interval in seconds [default: 10]
       --thumbnail-size <THUMBNAIL_SIZE>
-          Which Immich thumbnail rendition to analyze: preview (higher resolution, slower analysis), thumbnail (lower resolution, faster) or fullsize (highest resolution, slowest) [default: preview] [possible values: preview, thumbnail, fullsize]
+          Which Immich thumbnail rendition to analyze: thumbnail (lower resolution, faster; the default), preview (higher resolution, slower analysis) or fullsize (highest resolution, slowest) [default: thumbnail] [possible values: preview, thumbnail, fullsize]
       --max-image-size <MAX_IMAGE_SIZE>
           Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). 0 disables downscaling [default: 0]
       --model-name <MODEL_NAME>
@@ -452,17 +452,18 @@ RUST_LOG=debug immich-analyze --combined ...
 
 ### Slow analysis on local vision backends
 
-By default `immich-analyze` sends the Immich **preview** rendition to the AI service. If your `preview-size` is set high, local backends such as Ollama or `llama.cpp` have to encode large multimodal patches.
+By default `immich-analyze` sends the Immich **thumbnail** rendition (Immich's default thumbnail size is 250 px) to the AI service, which keeps request payloads and vision-encoding time small on local backends such as Ollama or `llama.cpp`.
 
-Use the thumbnail instead of the preview:
+If descriptions miss detail, switch to the preview rendition — ideally combined with `--max-image-size` so a high Immich `preview-size` doesn't produce huge payloads:
 ```bash
-immich-analyze --thumbnail-size thumbnail ...
+immich-analyze --thumbnail-size preview --max-image-size 1024 ...
 # or via env var in Docker:
-# IMMICH_ANALYZE_THUMBNAIL_SIZE=thumbnail
+# IMMICH_ANALYZE_THUMBNAIL_SIZE=preview
+# IMMICH_ANALYZE_MAX_IMAGE_SIZE=1024
 ```
-Thumbnails are analyzed faster but at lower image quality, which may reduce the accuracy of the generated descriptions.
+Previews give the model more detail but are slower to encode; `fullsize` is rarely worth it for descriptions.
 
-Downscale the image locally before sending it:
+Downscale the image locally before sending it (works with any rendition):
 ```bash
 immich-analyze --max-image-size 1024 ...
 # or via env var in Docker:
