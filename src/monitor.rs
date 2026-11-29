@@ -158,28 +158,21 @@ pub async fn run(
     config: &MonitorConfig,
     host_manager: Arc<HostManager>,
 ) {
-    rust_i18n::set_locale(&config.lang);
-
     let (stop_tx, mut stop_rx) = tokio_mpsc::channel(1);
     // Handle CTRL-C signal
-    tokio::spawn({
-        let lang_clone = config.lang.clone();
-        async move {
-            rust_i18n::set_locale(&lang_clone);
-            let mut sigterm =
-                signal(SignalKind::terminate()).expect("Failed to set up SIGTERM handler");
-            let mut sigint =
-                signal(SignalKind::interrupt()).expect("Failed to set up SIGINT handler");
-            tokio::select! {
-                _ = sigterm.recv() => {
-                    info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGTERM"));
-                }
-                _ = sigint.recv() => {
-                    info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGINT"));
-                }
+    tokio::spawn(async move {
+        let mut sigterm =
+            signal(SignalKind::terminate()).expect("Failed to set up SIGTERM handler");
+        let mut sigint = signal(SignalKind::interrupt()).expect("Failed to set up SIGINT handler");
+        tokio::select! {
+            _ = sigterm.recv() => {
+                info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGTERM"));
             }
-            let _: Result<(), tokio_mpsc::error::SendError<()>> = stop_tx.send(()).await;
+            _ = sigint.recv() => {
+                info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGINT"));
+            }
         }
+        let _: Result<(), tokio_mpsc::error::SendError<()>> = stop_tx.send(()).await;
     });
 
     let bg_ctx = BackgroundCtx {
@@ -369,7 +362,6 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
     let task_ctx = bg_ctx.clone();
     let task_config = config.clone();
     tokio::spawn(async move {
-        rust_i18n::set_locale(&task_config.lang);
         // The semaphore is never closed, so acquiring only fails if that invariant breaks.
         let Ok(_permit) = Arc::clone(&task_ctx.slots).acquire_owned().await else {
             lock(&task_ctx.processing_assets).remove(&asset_id);
@@ -491,7 +483,6 @@ mod tests {
 
     fn monitor_config(max_concurrent: usize) -> MonitorConfig {
         MonitorConfig {
-            lang: "en".to_owned(),
             overwrite_policy: OverwritePolicy::All,
             api_poll_interval: 10,
             monitor_retry_attempts: 0,

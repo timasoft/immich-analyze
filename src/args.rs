@@ -138,9 +138,6 @@ pub struct Args {
         )
     )]
     pub prompt: String,
-    /// Interface language (ru, en)
-    #[arg(long, default_value = "")]
-    pub lang: String,
     /// Maximum number of retry attempts (0 = infinite)
     #[arg(long, default_value_t = 0)]
     pub max_retries: u32,

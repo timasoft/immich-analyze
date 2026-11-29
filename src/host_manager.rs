@@ -215,7 +215,7 @@ impl Interface {
             Self::OpenRouter => Some(vec![
                 (
                     "HTTP-Referer",
-                    HeaderValue::from_static("https://github.com/timasoft/immich-analyze"),
+                    HeaderValue::from_static(env!("CARGO_PKG_REPOSITORY")),
                 ),
                 (
                     "X-OpenRouter-Title",

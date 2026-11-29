@@ -8,12 +8,12 @@ use immich_analyze::{
     utils::{
         BLOCKED_MARKER_PREFIX, OverwriteDecision, ProviderMessageClass, blocked_marker_text,
         build_final_description, check_overwrite_policy, classify_provider_message, closest_name,
-        default_headers, determine_locale, extract_blocked_reason, format_error_chain,
-        get_ai_block_pattern, image_bytes_to_png_base64, is_model_served,
+        default_headers, extract_blocked_reason, format_error_chain, get_ai_block_pattern,
+        image_bytes_to_png_base64, is_model_served,
     },
 };
 use reqwest::{StatusCode, header::USER_AGENT};
-use std::{borrow::Cow, error::Error, fmt, io::Cursor};
+use std::{error::Error, fmt, io::Cursor};
 use uuid::Uuid;
 
 /// Nothing listens on port 1, so any request aimed here fails instantly with a connection error.
@@ -132,29 +132,6 @@ fn ai_block_pattern_matches_two_blocks_separately() {
     let description = "[AI]\nfirst\n[/AI] between [AI]\nsecond\n[/AI]";
 
     assert_eq!(get_ai_block_pattern().find_iter(description).count(), 2);
-}
-
-#[test]
-fn locale_is_taken_from_the_user_request_when_supported() {
-    let locales = [Cow::Borrowed("en"), Cow::Borrowed("ru")];
-
-    assert_eq!(determine_locale("RU", "en", &locales), "ru");
-    assert_eq!(determine_locale("en", "ru", &locales), "en");
-}
-
-#[test]
-fn locale_falls_back_to_the_system_locale_when_the_request_is_unsupported() {
-    let locales = [Cow::Borrowed("en"), Cow::Borrowed("ru")];
-
-    assert_eq!(determine_locale("de", "ru", &locales), "ru");
-}
-
-#[test]
-fn locale_falls_back_to_english_when_nothing_matches() {
-    let locales = [Cow::Borrowed("en")];
-
-    assert_eq!(determine_locale("", "de", &locales), "en");
-    assert_eq!(determine_locale("fr", "de", &locales), "en");
 }
 
 #[test]

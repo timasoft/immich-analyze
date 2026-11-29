@@ -1,11 +1,13 @@
 [package]
 name = "immich-analyze"
-version = "0.6.1"
+version = "1.2.0"
 edition = "2024"
 description = "AI-powered image description generator for Immich photo management system"
-authors = ["timasoft <tima.klester@yandex.ru>"]
+authors = ["timasoft <tima.klester@yandex.ru>", "upmcplanetracker"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/timasoft/immich-analyze"
+# This fork is distributed through GitHub and GHCR, never crates.io.
+publish = false
+repository = "https://github.com/upmcplanetracker/immich-analyze"
 keywords = ["immich", "ai", "image-analysis", "ollama", "photo-management"]
 categories = ["command-line-utilities", "multimedia::images"]
 

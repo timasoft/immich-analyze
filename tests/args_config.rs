@@ -36,8 +36,6 @@ fn explicit_values_override_defaults() {
         "3",
         "--model-name",
         "custom-model",
-        "--lang",
-        "ru",
     ]);
 
     assert!(args.monitor);
@@ -51,7 +49,6 @@ fn explicit_values_override_defaults() {
     assert_eq!(args.max_image_size, 1024);
     assert_eq!(args.max_retries, 3);
     assert_eq!(args.model_name, "custom-model");
-    assert_eq!(args.lang, "ru");
 }
 
 #[test]
@@ -123,9 +120,8 @@ fn monitor_config_is_derived_from_args() {
         "all",
     ]);
 
-    let config = MonitorConfig::from_args(&args, "ru");
+    let config = MonitorConfig::from_args(&args);
 
-    assert_eq!(config.lang, "ru");
     assert_eq!(config.overwrite_policy, OverwritePolicy::All);
     assert_eq!(config.api_poll_interval, 7);
     assert!(config.enrich_prompt);
@@ -138,7 +134,7 @@ fn monitor_config_is_derived_from_args() {
 fn monitor_config_keeps_the_disabled_ai_wrapper_flag() {
     let args = parse(&["--monitor", "--disable-ai-wrapper"]);
 
-    let config = MonitorConfig::from_args(&args, "en");
+    let config = MonitorConfig::from_args(&args);
 
     assert!(config.disable_ai_wrapper);
     assert!(!config.preserve_human);

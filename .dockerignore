@@ -1,0 +1,7 @@
+# Send only what the Dockerfile copies.
+*
+!Cargo.toml
+!Cargo.lock
+!entrypoint.sh
+!locales/
+!src/

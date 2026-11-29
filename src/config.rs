@@ -10,7 +10,6 @@ use crate::{
     reason = "a config type in the `config` module reads better with the `Config` suffix"
 )]
 pub struct MonitorConfig {
-    pub lang: String,
     pub overwrite_policy: OverwritePolicy,
     pub api_poll_interval: u32,
     pub monitor_retry_attempts: u32,
@@ -24,9 +23,8 @@ pub struct MonitorConfig {
 
 impl MonitorConfig {
     #[must_use]
-    pub fn from_args(args: &Args, lang: &str) -> Self {
+    pub fn from_args(args: &Args) -> Self {
         Self {
-            lang: lang.to_owned(),
             overwrite_policy: args.effective_overwrite_policy(),
             api_poll_interval: args.api_poll_interval,
             monitor_retry_attempts: args.monitor_retry_attempts,
