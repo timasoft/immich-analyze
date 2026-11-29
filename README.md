@@ -39,7 +39,7 @@ Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
 - Image published to `ghcr.io/upmcplanetracker/immich-analyze` (amd64 only) by a manually started workflow.
 - Smaller Dockerfile without unused OpenSSL packages, with cached dependency builds, a fixed non-root user (UID 10001) and a health check that passes when the health server is disabled.
 - The entry point warns about invalid numeric settings instead of silently ignoring them.
-- Nix support is removed. CI uses plain cargo, and also tests the entry point and the image build.
+- Nix support is removed; the project builds with plain cargo.
 
 ## Overview
 
