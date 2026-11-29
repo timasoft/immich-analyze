@@ -393,7 +393,8 @@ async fn process_monitored_asset(
         config.enrich_prompt,
         config.preserve_human,
         config.disable_ai_wrapper,
-    );
+    )
+    .with_tag_limit(config.tag_limit);
 
     process_new_asset(&ctx, thumbnail_data, asset_id).await
 }
@@ -487,6 +488,7 @@ mod tests {
             api_poll_interval: 10,
             monitor_retry_attempts: 0,
             enrich_prompt: false,
+            tag_limit: 0,
             preserve_human: false,
             disable_ai_wrapper: false,
             thumbnail_size: ThumbnailSize::Thumbnail,

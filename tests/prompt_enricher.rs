@@ -1,4 +1,4 @@
-use immich_analyze::prompt_enricher::PromptContext;
+use immich_analyze::prompt_enricher::{DEFAULT_TAG_LIMIT, PromptContext};
 
 const BASE_PROMPT: &str = "Describe the image.";
 
@@ -169,4 +169,113 @@ fn the_full_context_is_assembled_in_a_stable_order() {
             "Existing description: Sunset on the Tagus",
         )
     );
+}
+
+fn owned(tags: &[&str]) -> Vec<String> {
+    tags.iter().map(|&tag| tag.to_owned()).collect()
+}
+
+fn tag_context(tags: &[&str], limit: usize) -> PromptContext {
+    PromptContext::new(BASE_PROMPT)
+        .with_tags(owned(tags))
+        .with_tag_limit(limit)
+}
+
+#[test]
+fn tags_are_limited_to_300_characters_by_default() {
+    let fits = "a".repeat(298);
+    let context = PromptContext::new(BASE_PROMPT).with_tags(owned(&[&fits, "b", "2024-03-15"]));
+
+    assert_eq!(context.tag_limit, DEFAULT_TAG_LIMIT);
+    assert_eq!(DEFAULT_TAG_LIMIT, 300);
+    // 298 characters leave room for 2, which ", b" (3) exceeds.
+    assert_eq!(context.selected_tags(), [fits.as_str()]);
+}
+
+#[test]
+fn a_zero_limit_keeps_every_tag_including_dates() {
+    let long = "x".repeat(1000);
+    let tags = ["2024-03-15", "2024/March", long.as_str()];
+    let prompt = tag_context(&tags, 0).build_enriched_prompt();
+
+    assert!(prompt.ends_with(&format!("Tags: {}", tags.join(", "))));
+}
+
+#[test]
+fn iso_date_tags_are_dropped() {
+    let context = tag_context(&["2024-03-15", "beach", "1999-12-31", "2024-02-29"], 300);
+
+    assert_eq!(context.selected_tags(), ["beach"]);
+}
+
+#[test]
+fn year_and_month_name_tags_are_dropped() {
+    let context = tag_context(&["2024/March", "beach", "1987/december", "2025/MAY"], 300);
+
+    assert_eq!(context.selected_tags(), ["beach"]);
+}
+
+#[test]
+fn tags_that_only_resemble_or_contain_dates_are_kept() {
+    let tags = [
+        "2024",
+        "Summer 2024",
+        "2024 vacation",
+        "trip 2024-03-15",
+        "2024-03-15 wedding",
+        "Events/2024/March",
+        "2024/March/Wedding",
+        "2024/Marching band",
+        "2024/Mar",
+        "2024-13-01",
+        "2023-02-29",
+        "2024-3-5",
+    ];
+
+    assert_eq!(tag_context(&tags, 1000).selected_tags(), tags);
+}
+
+#[test]
+fn a_tag_list_exactly_at_the_limit_fits() {
+    // "abc, defg" is 9 characters.
+    assert_eq!(
+        tag_context(&["abc", "defg"], 9).selected_tags(),
+        ["abc", "defg"]
+    );
+    assert_eq!(tag_context(&["abc", "defg"], 8).selected_tags(), ["abc"]);
+}
+
+#[test]
+fn an_oversized_tag_is_skipped_whole_and_later_tags_still_fit() {
+    let context = tag_context(&["this tag is far too long", "ok", "also"], 10);
+    let prompt = context.build_enriched_prompt();
+
+    assert!(prompt.ends_with("Tags: ok, also"));
+    assert!(!prompt.contains("this"));
+}
+
+#[test]
+fn multibyte_tags_are_measured_in_characters() {
+    // 9 characters, but 19 bytes.
+    let context = tag_context(&["日本語", "éééé"], 9);
+
+    assert_eq!(context.selected_tags(), ["日本語", "éééé"]);
+}
+
+#[test]
+fn the_tags_line_is_omitted_when_no_tag_remains() {
+    let prompt = tag_context(&["2024-03-15", "2024/March", "too long"], 3).build_enriched_prompt();
+
+    assert_eq!(prompt, BASE_PROMPT);
+}
+
+#[test]
+fn limiting_tags_leaves_the_existing_description_and_stored_tags_alone() {
+    let description = "d".repeat(500);
+    let context =
+        tag_context(&["2024-03-15", "beach"], 5).with_exif_description(Some(description.clone()));
+    let prompt = context.build_enriched_prompt();
+
+    assert!(prompt.contains(&format!("Existing description: {description}")));
+    assert_eq!(context.tags, owned(&["2024-03-15", "beach"]));
 }

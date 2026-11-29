@@ -147,3 +147,15 @@ fn thumbnail_size_defaults_to_thumbnail() {
     assert_eq!(args.thumbnail_size, ThumbnailSize::Thumbnail);
     assert_eq!(ThumbnailSize::default(), ThumbnailSize::Thumbnail);
 }
+
+#[test]
+fn tag_limit_defaults_to_300_and_reaches_the_monitor_config() {
+    assert_eq!(MonitorConfig::from_args(&parse(&[])).tag_limit, 300);
+    for value in [0, 42] {
+        let args = parse(&["--limit-tags", &value.to_string()]);
+
+        assert_eq!(args.limit_tags, value);
+        assert_eq!(MonitorConfig::from_args(&args).tag_limit, value);
+    }
+    assert!(try_parse(&["--limit-tags", "-1"]).is_err());
+}

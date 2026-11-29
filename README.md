@@ -31,6 +31,7 @@ Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
 
 **Defaults and options**
 - The default rendition sent to the AI service is now `thumbnail` (was `preview`).
+- Tags in enriched prompts are filtered and limited to 300 characters by default (see [Tag limiting](#tag-limiting)).
 - Russian localization and language selection are removed: no `--lang`, no `IMMICH_ANALYZE_LANG`.
 
 **Container and project**
@@ -244,6 +245,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 | `IMMICH_ANALYZE_MODEL_NAME` | Model name for image analysis | `qwen3-vl:4b-thinking-q4_K_M` |
 | `IMMICH_ANALYZE_PROMPT` | Prompt for generating image descriptions | *See below* |
 | `IMMICH_ANALYZE_ENRICH_PROMPT` | Enable prompt enrichment with asset metadata | `false` |
+| `IMMICH_ANALYZE_LIMIT_TAGS` | With prompt enrichment: maximum characters of tag text in the prompt, see [Tag limiting](#tag-limiting). `0` disables filtering and the limit | `300` |
 | `IMMICH_ANALYZE_API_POLL_INTERVAL` | API poll interval in seconds | `10` |
 | `IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS` | Monitor/combined mode: retries for an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff from the poll interval up to 1 hour. `0` disables retries | `5` |
 
@@ -328,6 +330,8 @@ Options:
           Delay between retry cycles in seconds (fixed) [default: 5]
       --enrich-prompt
           Enable prompt enrichment with asset metadata (date, location, camera info)
+      --limit-tags <LIMIT_TAGS>
+          With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit [env: IMMICH_ANALYZE_LIMIT_TAGS=] [default: 300]
       --disable-ai-wrapper
           Disable [AI]...[/AI] wrapper around AI-generated description
       --no-final-output
@@ -432,6 +436,16 @@ immich-analyze \
   --hosts "http://ollama-server:11434" \
   --no-final-output
 ```
+
+### Tag limiting
+
+Assets with very many tags can make an enriched prompt so long that the AI backend truncates it. With `IMMICH_ANALYZE_ENRICH_PROMPT=true`, the `Tags:` line is therefore limited (`IMMICH_ANALYZE_LIMIT_TAGS` / `--limit-tags`, default `300`):
+
+1. Tags that are entirely a date are dropped: `YYYY-MM-DD` (`2024-03-15`) and `YYYY/MonthName` (`2024/March`, full English month name). Tags such as `Summer 2024` are kept.
+2. Whole tags are added in their existing order while they fit. The limit counts characters, including the `, ` separators but not the `Tags: ` label. A tag that does not fit is skipped, never cut.
+3. If no tag remains, the `Tags:` line is left out.
+
+Set it to `0` to send every tag. Only the prompt changes: tags stored in Immich are not modified, and the existing description is not limited. `RUST_LOG=debug` logs how many tags were dropped for each asset.
 
 ### Logging
 

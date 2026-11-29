@@ -133,7 +133,8 @@ pub async fn process_assets_concurrently(
                 args.enrich_prompt,
                 args.preserve_human,
                 args.disable_ai_wrapper,
-            );
+            )
+            .with_tag_limit(args.limit_tags);
 
             let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
             let skipped = matches!(
