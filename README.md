@@ -27,6 +27,7 @@ Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
 
 **Logging and progress**
 - Every log line has a local timestamp (from `TZ`) and a level.
+- Batch processing checks whether an asset needs analysis before downloading its thumbnail, so skipped assets are no longer downloaded.
 - Skipped assets now count toward the number done. Previously they were subtracted from the total, which made the counter and ETA misleading.
 
 **Defaults and options**
