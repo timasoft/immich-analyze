@@ -1,4 +1,5 @@
 use crate::{
+    args::ThumbnailSize,
     config::ProcessingContext,
     error::AnalysisError,
     health::mark_activity,
@@ -17,21 +18,36 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// Runs one batch asset: checks the overwrite policy first and downloads the thumbnail only
+/// when the asset is going to be analyzed, so skipped assets cost a single metadata request.
 async fn process_asset_with_existing_check(
     ctx: &ProcessingContext<'_>,
-    image_data: Bytes,
     asset_id: Uuid,
+    thumbnail_size: ThumbnailSize,
+    progress: &Mutex<Indicator>,
 ) -> Result<ImageAnalysisResult, AnalysisError> {
-    match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy).await? {
-        OverwriteDecision::Skip => Err(AnalysisError::AlreadyProcessed { asset_id }),
-        OverwriteDecision::SkipBlocked { reason } => {
-            Err(AnalysisError::PermanentlyRejected { asset_id, reason })
-        }
-        OverwriteDecision::AnalyzeFresh => process_asset(ctx, image_data, asset_id, None).await,
-        OverwriteDecision::PreserveExisting(desc) => {
-            process_asset(ctx, image_data, asset_id, Some(desc)).await
-        }
-    }
+    let existing_description =
+        match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy)
+            .await?
+        {
+            OverwriteDecision::Skip => return Err(AnalysisError::AlreadyProcessed { asset_id }),
+            OverwriteDecision::SkipBlocked { reason } => {
+                return Err(AnalysisError::PermanentlyRejected { asset_id, reason });
+            }
+            OverwriteDecision::AnalyzeFresh => None,
+            OverwriteDecision::PreserveExisting(desc) => Some(desc),
+        };
+
+    let image_data = ctx
+        .immich_api_provider
+        .get_thumbnail_bytes(&asset_id, thumbnail_size)
+        .await?;
+    progress
+        .lock()
+        .await
+        .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
+
+    process_asset(ctx, image_data, asset_id, existing_description).await
 }
 
 async fn process_asset(
@@ -101,30 +117,6 @@ pub async fn process_assets_concurrently(
 
         async move {
             mark_activity();
-            let thumbnail_data = match immich_api_provider
-                .get_thumbnail_bytes(&asset_id, args.thumbnail_size)
-                .await
-            {
-                Ok(thumbnail_data) => thumbnail_data,
-                Err(err) => {
-                    let failed_asset_id = asset_id.to_string();
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.error",
-                            asset_id = failed_asset_id,
-                            error = err.user_message()
-                        ));
-
-                    return (failed_asset_id, Err(err));
-                }
-            };
-            progress_clone
-                .lock()
-                .await
-                .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
-
             let ctx = ProcessingContext::new(
                 immich_api_provider,
                 &prompt,
@@ -136,17 +128,25 @@ pub async fn process_assets_concurrently(
             )
             .with_tag_limit(args.limit_tags);
 
-            let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
-            let skipped = matches!(
-                result,
-                Err(AnalysisError::AlreadyProcessed { .. }
+            let result = process_asset_with_existing_check(
+                &ctx,
+                asset_id,
+                args.thumbnail_size,
+                &progress_clone,
+            )
+            .await;
+            let message = match &result {
+                Ok(_) => rust_i18n::t!("progress.finished", asset_id = asset_id),
+                Err(
+                    AnalysisError::AlreadyProcessed { .. }
                     | AnalysisError::AssetNotFound { .. }
-                    | AnalysisError::PermanentlyRejected { .. })
-            );
-            let message = if skipped {
-                rust_i18n::t!("progress.skipped", asset_id = asset_id)
-            } else {
-                rust_i18n::t!("progress.finished", asset_id = asset_id)
+                    | AnalysisError::PermanentlyRejected { .. },
+                ) => rust_i18n::t!("progress.skipped", asset_id = asset_id),
+                Err(err) => rust_i18n::t!(
+                    "progress.error",
+                    asset_id = asset_id,
+                    error = err.user_message()
+                ),
             };
             progress_clone.lock().await.set_message_and_inc(&message);
             (asset_id.to_string(), result)
