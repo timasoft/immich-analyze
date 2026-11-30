@@ -549,6 +549,13 @@ Every AI host has its own circuit breaker, shared by all concurrent workers:
 
 When a pause ends the breaker is **half-open**: exactly one probe request is sent while the other workers wait. A successful probe closes the breaker and wakes them; a failed one reopens it with a longer cooldown. If every host is paused, workers wait for the earliest one to come back instead of sending requests anyway, which matters most with a single host such as a LiteLLM proxy. Waiting keeps the health endpoint reporting healthy, because the process is deliberately holding back, not hung.
 
+**Tuning for a shared local GPU (Ollama, llama.cpp, or a LiteLLM proxy in front of them).** Timeouts count as failures, and `--timeout` covers the time a request spends *queued* in the model server, not just inference. If Ollama runs one request at a time (`OLLAMA_NUM_PARALLEL=1`) and other apps share it, a photo can wait minutes behind someone else's request. Two settings avoid false trips:
+
+- `IMMICH_ANALYZE_MAX_CONCURRENT=1`: extra workers only queue inside the model server and burn their timeout budget there.
+- `IMMICH_ANALYZE_TIMEOUT`: set it to your worst-case single analysis **plus** the longest request another app can put ahead of it (e.g. `900`). Make sure any proxy in between (LiteLLM's request timeout) is at least as long, or the proxy's error counts as the failure instead.
+
+With hosted providers (OpenRouter) the defaults are fine; their limits come back as 429s, which only pause the host.
+
 Each state change is logged once:
 
 ```
