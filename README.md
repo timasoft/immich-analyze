@@ -8,6 +8,10 @@ AI-powered image description generator for Immich photo management system
 
 Immich Analyze was created by [**timasoft**](https://github.com/timasoft), who designed and built the application this fork is based on: the AI backends, host failover, operating modes, prompt enrichment and much more. Thank you for building it and for releasing it as free software. The original project, with its own releases, lives in [the upstream repository](https://github.com/timasoft/immich-analyze).
 
+## How this fork was made
+
+I am in no way a programmer, and I don't understand Rust at all. The changes in this fork were 100% coded by Claude (Anthropic's AI). I take no credit for the code, so please review it with that in mind.
+
 ## What this fork changes
 
 Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
