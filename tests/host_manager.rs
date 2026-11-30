@@ -1,7 +1,13 @@
 use bytes::Bytes;
-use immich_analyze::{args::Interface, error::AnalysisError, host_manager::HostManager};
+use immich_analyze::{
+    args::Interface, circuit_breaker::BreakerState, error::AnalysisError, host_manager::HostManager,
+};
 use serde_json::json;
-use std::{num::NonZeroU32, time::Duration};
+use std::{
+    collections::HashSet,
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const HOST_A: &str = "http://a.example.com:11434";
@@ -128,87 +134,126 @@ fn transient_and_unrelated_failures_are_not_permanent_blocks() {
     );
 }
 
-#[test]
-fn the_first_configured_host_is_used_while_everything_is_healthy() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
-
-    assert_eq!(
-        host_manager
-            .get_available_host()
-            .expect("a host is available"),
-        HOST_A
-    );
+/// Host chosen by a fresh sweep (nothing tried yet), released immediately.
+async fn first_choice(host_manager: &HostManager) -> String {
+    host_manager
+        .acquire_host(&HashSet::new())
+        .await
+        .expect("a host is configured")
+        .expect("a fresh sweep always yields a host")
+        .host()
+        .to_owned()
 }
 
-#[test]
-fn hosts_marked_unavailable_are_skipped() {
+#[tokio::test]
+async fn the_first_configured_host_is_used_while_everything_is_healthy() {
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
+
+    assert_eq!(first_choice(&host_manager).await, HOST_A);
+}
+
+#[tokio::test]
+async fn hosts_with_an_open_breaker_are_skipped() {
     let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable(HOST_A);
 
-    assert_eq!(
+    assert_eq!(host_manager.breaker_state(HOST_A), BreakerState::Open);
+    assert_eq!(first_choice(&host_manager).await, HOST_B);
+}
+
+#[tokio::test]
+async fn a_sweep_tries_each_host_once_and_then_ends() {
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
+
+    let only_a = HashSet::from([HOST_A.to_owned()]);
+    let lease = host_manager
+        .acquire_host(&only_a)
+        .await
+        .expect("hosts are configured")
+        .expect("the untried host is offered");
+    assert_eq!(lease.host(), HOST_B);
+    drop(lease);
+
+    let both = HashSet::from([HOST_A.to_owned(), HOST_B.to_owned()]);
+    assert!(
         host_manager
-            .get_available_host()
-            .expect("the healthy host is used"),
-        HOST_B
+            .acquire_host(&both)
+            .await
+            .expect("hosts are configured")
+            .is_none()
     );
 }
 
-#[test]
-fn the_least_recently_unavailable_host_is_tried_when_all_are_down() {
+#[tokio::test]
+async fn a_sweep_ends_instead_of_waiting_when_only_paused_hosts_are_left() {
     let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
-
     host_manager.mark_host_unavailable(HOST_B);
-    std::thread::sleep(Duration::from_millis(5));
+
+    let only_a = HashSet::from([HOST_A.to_owned()]);
+    let started = Instant::now();
+    assert!(
+        host_manager
+            .acquire_host(&only_a)
+            .await
+            .expect("hosts are configured")
+            .is_none()
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_single_open_host_is_waited_for_instead_of_hammered() {
+    let cooldown = Duration::from_millis(300);
+    let host_manager = manager(&[HOST_A], cooldown);
     host_manager.mark_host_unavailable(HOST_A);
 
-    assert_eq!(
-        host_manager
-            .get_available_host()
-            .expect("b host is retried"),
-        HOST_B
+    let started = Instant::now();
+    let lease = host_manager
+        .acquire_host(&HashSet::new())
+        .await
+        .expect("the host is configured")
+        .expect("the host is offered once its cooldown ends");
+
+    assert!(
+        started.elapsed() >= cooldown,
+        "returned before the cooldown ended"
+    );
+    assert!(
+        lease.is_probe(),
+        "the first request after a cooldown is the probe"
     );
 }
 
-#[test]
-fn unavailability_expires_once_the_window_has_passed() {
+#[tokio::test]
+async fn a_zero_cooldown_lets_the_probe_through_immediately() {
     let host_manager = manager(&[HOST_A, HOST_B], Duration::ZERO);
 
     host_manager.mark_host_unavailable(HOST_A);
 
-    assert_eq!(
-        host_manager
-            .get_available_host()
-            .expect("the entry expired"),
-        HOST_A
-    );
+    assert_eq!(first_choice(&host_manager).await, HOST_A);
 }
 
-#[test]
-fn permanently_unavailable_hosts_are_never_selected_again() {
+#[tokio::test]
+async fn permanently_unavailable_hosts_are_never_selected_again() {
     let host_manager = manager(&[HOST_A], Duration::from_mins(1));
 
     host_manager.mark_host_unavailable_forever(HOST_A);
 
     assert!(matches!(
-        host_manager.get_available_host(),
+        host_manager.acquire_host(&HashSet::new()).await,
         Err(AnalysisError::AllHostsUnavailable)
     ));
 }
 
-#[test]
-fn permanent_unavailability_outranks_the_retry_fallback() {
-    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_mins(1));
+#[tokio::test]
+async fn permanent_unavailability_outranks_a_paused_host() {
+    let host_manager = manager(&[HOST_A, HOST_B], Duration::from_millis(100));
 
     host_manager.mark_host_unavailable_forever(HOST_A);
     host_manager.mark_host_unavailable(HOST_B);
 
-    assert_eq!(
-        host_manager
-            .get_available_host()
-            .expect("the healthy host is used"),
-        HOST_B
-    );
+    assert_eq!(first_choice(&host_manager).await, HOST_B);
 }
 
 #[tokio::test]
@@ -216,7 +261,7 @@ async fn missing_host_configuration_is_reported_instead_of_requested() {
     let host_manager = manager(&[], Duration::from_mins(1));
 
     assert!(matches!(
-        host_manager.get_available_host(),
+        host_manager.acquire_host(&HashSet::new()).await,
         Err(AnalysisError::AllHostsUnavailable)
     ));
     assert!(matches!(

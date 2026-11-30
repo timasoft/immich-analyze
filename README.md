@@ -54,7 +54,8 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Multi-host support with automatic failover for AI service endpoints
 - Immich API integration
 - Concurrent processing with configurable parallelism
-- Configurable retry logic with max retries and delay between attempts
+- Configurable retry logic with exponential backoff and jitter between attempts
+- Per-host circuit breakers: failing hosts are paused instead of hammered, HTTP 429 `Retry-After` is honored, and only one probe request goes out when a host comes back
 - Podman and Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
@@ -261,12 +262,14 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 | `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `thumbnail` (lower resolution, faster), `preview` (higher resolution, slower) or `fullsize` (highest resolution, slowest) | `thumbnail` |
 | `IMMICH_ANALYZE_MAX_IMAGE_SIZE` | Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). `0` disables downscaling | `0` |
 | `IMMICH_ANALYZE_MAX_CONCURRENT` | Max concurrent AI requests | `4` |
-| `IMMICH_ANALYZE_UNAVAILABLE_DURATION` | Host availability check interval in seconds | `60` |
+| `IMMICH_ANALYZE_UNAVAILABLE_DURATION` | Circuit breaker cooldown in seconds after a host first trips; doubles on each further trip | `60` |
+| `IMMICH_ANALYZE_BREAKER_FAILURE_THRESHOLD` | Consecutive failures (5xx, timeout, connection error) that open a host's circuit breaker. HTTP 429 never counts | `3` |
+| `IMMICH_ANALYZE_BREAKER_MAX_COOLDOWN` | Upper limit in seconds for breaker cooldowns, 429 pauses, `Retry-After` values and retry backoff | `600` |
 | `IMMICH_ANALYZE_TIMEOUT` | AI request timeout in seconds | `300` |
 | `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | If true, disable `[AI]...[/AI]` wrapper, storing description as plain text. Incompatible with `--preserve-human`. When combined with `missing-ai` overwrite policy, every asset will be re-analyzed (no `[AI]` tag to detect) | `false` |
 | `IMMICH_ANALYZE_NO_FINAL_OUTPUT` | If true, disable final output with analysis results and statistics after batch processing | `false` |
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
-| `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Delay between retry cycles in seconds | `5` |
+| `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Initial delay between retry cycles in seconds; doubles each cycle (with jitter) up to the max cooldown. Also the first pause after a 429 without `Retry-After` | `5` |
 | `IMMICH_ANALYZE_HEALTH_PORT` | Port for health check HTTP server (0 to disable) | `3000` |
 | `IMMICH_ANALYZE_WAIT_FOR_IMMICH` | Wait for Immich to become available on startup | `true` |
 | `IMMICH_ANALYZE_WAIT_TIMEOUT` | Maximum time in seconds to wait for Immich (0 = no limit) | `120` |
@@ -320,7 +323,11 @@ Options:
       --max-concurrent <MAX_CONCURRENT>
           Maximum number of concurrent requests [default: 4]
       --unavailable-duration <UNAVAILABLE_DURATION>
-          Host availability check interval in seconds [default: 60]
+          Circuit breaker cooldown in seconds after a host first trips; doubles on each further trip up to --breaker-max-cooldown [default: 60]
+      --breaker-failure-threshold <BREAKER_FAILURE_THRESHOLD>
+          Consecutive failures (5xx, timeout, connection error) that open a host's circuit breaker. HTTP 429 never counts: it only pauses the host for Retry-After [default: 3]
+      --breaker-max-cooldown <BREAKER_MAX_COOLDOWN>
+          Upper limit in seconds for circuit breaker cooldowns, 429 pauses, Retry-After values and the backoff between retry cycles [default: 600]
       --timeout <TIMEOUT>
           HTTP request timeout in seconds [default: 300]
       --prompt <PROMPT>
@@ -328,7 +335,7 @@ Options:
       --max-retries <MAX_RETRIES>
           Maximum number of retry attempts (0 = infinite) [default: 0]
       --retry-delay-seconds <RETRY_DELAY_SECONDS>
-          Delay between retry cycles in seconds (fixed) [default: 5]
+          Initial delay between retry cycles in seconds; doubles on each cycle (with jitter) up to --breaker-max-cooldown. Also the first pause after a 429 without Retry-After [default: 5]
       --enrich-prompt
           Enable prompt enrichment with asset metadata (date, location, camera info)
       --limit-tags <LIMIT_TAGS>
@@ -523,11 +530,33 @@ The API key used must have the following permissions enabled in the Immich admin
 ### Core Features
 - Automatic retry logic with multiple AI service hosts and automatic failover
   - Configurable maximum retry attempts (`--max-retries`, 0 = infinite)
-  - Configurable delay between retry cycles (`--retry-delay-seconds`)
+  - Exponential backoff with jitter between retry cycles, starting at `--retry-delay-seconds` and capped at `--breaker-max-cooldown`
   - Smart error classification: only retryable errors (5xx HTTP, timeouts, host unavailable) trigger retries
   - Non-retryable errors (invalid UUID, empty response, JSON parsing) fail immediately
   - Permanent provider rejections (e.g. a content-policy block returning `{"error":{"code":400,"message":"...PROHIBITED_CONTENT..."}}`) fail immediately, surface the provider's actual reason in the log, and are recorded as an `[AI] IMMICH-ANALYZE:BLOCKED: <reason> [/AI]` marker description so they are not re-attempted on subsequent runs
-- Host unavailability tracking with configurable recovery duration
+- Per-host circuit breakers (see [Circuit breakers and rate limits](#circuit-breakers-and-rate-limits))
+
+### Circuit breakers and rate limits
+
+Every AI host has its own circuit breaker, shared by all concurrent workers:
+
+| Response | Effect |
+|---|---|
+| 5xx, timeout, connection error | Counts as a failure. After `--breaker-failure-threshold` consecutive failures (default 3) the breaker **opens** for `--unavailable-duration` seconds, doubling on each further trip (with up to 10 % jitter) up to `--breaker-max-cooldown`. |
+| HTTP 429 | Never counts toward the threshold. The host is **paused** for the `Retry-After` value (seconds or HTTP date, capped at `--breaker-max-cooldown`), or without one for `--retry-delay-seconds`, doubling on consecutive 429s. |
+| Success | Resets the failure count; closes the breaker after a probe. |
+| 4xx other than 429, unusable 200 body | Not a host-health signal: the breaker is unchanged. |
+
+When a pause ends the breaker is **half-open**: exactly one probe request is sent while the other workers wait. A successful probe closes the breaker and wakes them; a failed one reopens it with a longer cooldown. If every host is paused, workers wait for the earliest one to come back instead of sending requests anyway, which matters most with a single host such as a LiteLLM proxy. Waiting keeps the health endpoint reporting healthy, because the process is deliberately holding back, not hung.
+
+Each state change is logged once:
+
+```
+WARN  Circuit breaker for http://litellm:4000 opened (trip 1), pausing requests for 63s
+INFO  http://litellm:4000 rate limited (429, Retry-After 10s), pausing requests for 10s
+INFO  Circuit breaker for http://litellm:4000 is half-open, sending one probe request
+INFO  Circuit breaker for http://litellm:4000 closed, host is healthy again
+```
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF metadata, location, camera info, recognized people with ages, tags, resolution, MIME type) via the Immich API for more detailed descriptions
 - Selective description preservation: when using `--preserve-human`, only the `[AI]...[/AI]` block in the description is replaced, preserving any human-written text outside this block. If no `[AI]...[/AI]` block exists, the AI-generated block is appended to the existing description
 - Overwrite policies: use `--overwrite-policy all` to process everything, `--overwrite-policy none` to skip existing (default), or `--overwrite-policy missing-ai` to skip only assets with an existing `[AI]...[/AI]` block (processes human-only and empty descriptions)

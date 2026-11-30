@@ -1,5 +1,6 @@
 use crate::prompt_enricher::DEFAULT_TAG_LIMIT;
 use clap::{Parser, ValueEnum};
+use std::num::NonZeroU32;
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[value(rename_all = "lower")]
@@ -122,9 +123,18 @@ pub struct Args {
     /// Maximum number of concurrent requests
     #[arg(long, default_value_t = 4)]
     pub max_concurrent: usize,
-    /// Host availability check interval in seconds
+    /// Circuit breaker cooldown in seconds after a host first trips; doubles on each further
+    /// trip up to --breaker-max-cooldown
     #[arg(long, default_value_t = 60)]
     pub unavailable_duration: u64,
+    /// Consecutive failures (5xx, timeout, connection error) that open a host's circuit
+    /// breaker. HTTP 429 never counts: it only pauses the host for Retry-After
+    #[arg(long, default_value_t = NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN))]
+    pub breaker_failure_threshold: NonZeroU32,
+    /// Upper limit in seconds for circuit breaker cooldowns, 429 pauses, Retry-After values
+    /// and the backoff between retry cycles
+    #[arg(long, default_value_t = 600)]
+    pub breaker_max_cooldown: u64,
     /// HTTP request timeout in seconds
     #[arg(long, default_value_t = 300)]
     pub timeout: u64,
@@ -142,7 +152,8 @@ pub struct Args {
     /// Maximum number of retry attempts (0 = infinite)
     #[arg(long, default_value_t = 0)]
     pub max_retries: u32,
-    /// Delay between retry cycles in seconds (fixed)
+    /// Initial delay between retry cycles in seconds; doubles on each cycle (with jitter) up
+    /// to --breaker-max-cooldown. Also the first pause after a 429 without Retry-After
     #[arg(long, default_value_t = 5)]
     pub retry_delay_seconds: u64,
     /// Enable prompt enrichment with asset metadata (date, location, camera info)

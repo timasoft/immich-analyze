@@ -1,6 +1,11 @@
 use crate::{
     args::Interface,
+    circuit_breaker::{
+        Blocked, BreakerConfig, BreakerState, CircuitBreakers, Failure, Lease, exponential, jitter,
+        parse_retry_after,
+    },
     error::{AnalysisError, Subject},
+    health::mark_activity,
     utils::{
         ProviderMessageClass, classify_provider_message, closest_name, format_error_chain,
         image_bytes_to_png_base64, is_model_served,
@@ -8,13 +13,16 @@ use crate::{
 };
 use bytes::Bytes;
 use log::{debug, error, info, warn};
-use reqwest::{Client, StatusCode, header::HeaderValue};
+use reqwest::{
+    Client, StatusCode,
+    header::{HeaderValue, RETRY_AFTER},
+};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     num::NonZeroU32,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
 
@@ -241,9 +249,8 @@ pub struct HostManager {
     timeout: u64,
     max_retries: Option<NonZeroU32>,
     retry_delay: Duration,
-    unavailable_hosts: Arc<Mutex<HashMap<String, Instant>>>,
+    breakers: CircuitBreakers,
     permanently_unavailable_hosts: Arc<Mutex<HashSet<String>>>,
-    unavailable_duration: Duration,
     api_key: Option<String>,
     max_image_size: u32,
 }
@@ -271,89 +278,122 @@ impl HostManager {
             timeout,
             max_retries,
             retry_delay,
-            unavailable_hosts: Arc::new(Mutex::new(HashMap::new())),
+            breakers: CircuitBreakers::new(BreakerConfig {
+                base_cooldown: unavailable_duration,
+                max_cooldown: BreakerConfig::default()
+                    .max_cooldown
+                    .max(unavailable_duration),
+                rate_limit_backoff: retry_delay,
+                ..BreakerConfig::default()
+            }),
             permanently_unavailable_hosts: Arc::new(Mutex::new(HashSet::new())),
-            unavailable_duration,
             api_key,
             max_image_size,
         }
     }
 
-    /// Picks a host to send the next request to, preferring one that is currently healthy.
-    ///
-    /// Expired unavailability entries are pruned first. When every host is unavailable the
-    /// least recently unavailable one is returned as a fallback.
-    ///
-    /// # Errors
-    /// Returns [`AnalysisError::AllHostsUnavailable`] when no host is configured at all.
-    ///
-    /// # Panics
-    /// Panics if one of the internal availability mutexes has been poisoned.
-    pub fn get_available_host(&self) -> Result<String, AnalysisError> {
-        debug!(
-            "Looking for available {:?} hosts. Total hosts: {}",
-            self.interface,
-            self.hosts.len()
-        );
-
-        let mut unavailable = self
-            .unavailable_hosts
-            .lock()
-            .expect("unavailable_hosts mutex poisoned");
-        let permanently_unavailable = self
-            .permanently_unavailable_hosts
-            .lock()
-            .expect("permanently_unavailable_hosts mutex poisoned");
-        let now = Instant::now();
-        let original_count = unavailable.len();
-        unavailable.retain(|_, timestamp| {
-            now.saturating_duration_since(*timestamp) < self.unavailable_duration
+    /// Replaces the circuit-breaker tuning. `unavailable_duration` and `retry_delay` passed to
+    /// [`Self::new`] already seed `base_cooldown` and `rate_limit_backoff`; use this to change
+    /// the threshold or the cooldown ceiling. Resets all breaker state.
+    #[must_use]
+    pub fn with_breaker_config(mut self, config: BreakerConfig) -> Self {
+        self.breakers = CircuitBreakers::new(BreakerConfig {
+            max_cooldown: config.max_cooldown.max(config.base_cooldown),
+            ..config
         });
-
-        if let Some(removed_count) = original_count.checked_sub(unavailable.len())
-            && removed_count > 0
-        {
-            debug!("Cleaned up {removed_count} expired unavailable hosts");
-        }
-
-        debug!(
-            "Currently unavailable hosts: {:?}",
-            unavailable.keys().collect::<Vec<_>>()
-        );
-
-        for host in &self.hosts {
-            if !unavailable.contains_key(host) && !permanently_unavailable.contains(host) {
-                info!("Selected available {:?} host: {}", self.interface, host);
-                return Ok(host.clone());
-            }
-        }
-        drop(permanently_unavailable);
-
-        if let Some((host, timestamp)) = unavailable.iter().min_by_key(|(_, timestamp)| *timestamp)
-        {
-            warn!(
-                "All {:?} hosts unavailable. Using oldest unavailable host: {} (unavailable for {:?})",
-                self.interface,
-                host,
-                now.saturating_duration_since(*timestamp)
-            );
-            return Ok(host.clone());
-        }
-        drop(unavailable);
-
-        error!("No {:?} hosts available at all", self.interface);
-        Err(AnalysisError::AllHostsUnavailable)
+        self
     }
 
-    /// Marks `host` as temporarily unavailable for the configured unavailability window.
+    /// Current circuit-breaker state of `host`.
+    #[must_use]
+    pub fn breaker_state(&self, host: &str) -> BreakerState {
+        self.breakers.state(host)
+    }
+
+    fn is_permanently_unavailable(&self, host: &str) -> bool {
+        self.permanently_unavailable_hosts
+            .lock()
+            .expect("permanently_unavailable_hosts mutex poisoned")
+            .contains(host)
+    }
+
+    /// Admits one request to the first host (in configured order) that is not in `tried`,
+    /// not permanently unavailable, and whose breaker lets a request through.
+    ///
+    /// Returns `Ok(None)` once every usable host has been tried in this sweep, or when the
+    /// untried hosts are all blocked but an earlier host in the sweep was reachable (the
+    /// caller then backs off and starts a new sweep). When *nothing* has been tried yet and
+    /// every usable host is blocked, waits for the earliest cooldown to end or a probe to
+    /// finish instead of sending a request to a host known to be failing.
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::AllHostsUnavailable`] when no host is configured or every host
+    /// is permanently unavailable.
     ///
     /// # Panics
-    /// Panics if the availability mutex has been poisoned.
+    /// Panics if the permanent availability mutex has been poisoned.
+    pub async fn acquire_host(
+        &self,
+        tried: &HashSet<String>,
+    ) -> Result<Option<Lease>, AnalysisError> {
+        loop {
+            let notified = self.breakers.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let mut candidates = 0_usize;
+            let mut earliest: Option<Instant> = None;
+            for host in &self.hosts {
+                if tried.contains(host) || self.is_permanently_unavailable(host) {
+                    continue;
+                }
+                candidates = candidates.saturating_add(1);
+                match self.breakers.try_acquire(host) {
+                    Ok(lease) => {
+                        info!("Selected available {:?} host: {}", self.interface, host);
+                        return Ok(Some(lease));
+                    }
+                    Err(Blocked::Until(until)) => {
+                        earliest = Some(earliest.map_or(until, |current| current.min(until)));
+                    }
+                    Err(Blocked::ProbeInFlight) => {}
+                }
+            }
+
+            if candidates == 0 {
+                if tried.is_empty() {
+                    error!("No {:?} hosts available at all", self.interface);
+                    return Err(AnalysisError::AllHostsUnavailable);
+                }
+                return Ok(None);
+            }
+            if !tried.is_empty() {
+                return Ok(None);
+            }
+
+            // Wake at least every 30 s so the health endpoint sees a live process while we
+            // deliberately hold back requests.
+            let heartbeat = Instant::now()
+                .checked_add(Duration::from_secs(30))
+                .unwrap_or_else(Instant::now);
+            let wake_at = earliest.map_or(heartbeat, |until| until.min(heartbeat));
+            debug!(
+                "All {:?} hosts are paused by their circuit breakers, waiting up to {}s",
+                self.interface,
+                wake_at.saturating_duration_since(Instant::now()).as_secs()
+            );
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep_until(wake_at.into()) => {}
+            }
+            mark_activity();
+        }
+    }
+
+    /// Records a fault against `host` outside a leased request, opening its breaker (used by
+    /// the startup model check).
     pub fn mark_host_unavailable(&self, host: &str) {
-        self.unavailable_hosts
-            .lock()
-            .expect("unavailable_hosts mutex poisoned")
-            .insert(host.to_owned(), Instant::now());
+        self.breakers.trip(host);
         warn!(
             "{}",
             rust_i18n::t!("host_manager.host_marked_unavailable", host = host)
@@ -434,10 +474,12 @@ impl HostManager {
                 );
             }
 
-            // Try each available host until we get a successful response
-            for _ in 0..self.hosts.len() {
-                let host = match self.get_available_host() {
-                    Ok(host) => host,
+            // Try each host once per sweep, as far as the circuit breakers allow
+            let mut tried = HashSet::new();
+            loop {
+                let lease = match self.acquire_host(&tried).await {
+                    Ok(Some(lease)) => lease,
+                    Ok(None) => break,
                     Err(err) => {
                         error!(
                             "Failed to get available {:?} host: {:?}",
@@ -446,6 +488,11 @@ impl HostManager {
                         return Err(err);
                     }
                 };
+                let host = lease.host().to_owned();
+                tried.insert(host.clone());
+                // What the breaker should learn from this request; `None` leaves it unchanged
+                // (the host answered, but the answer itself was unusable).
+                let mut failure: Option<Failure> = None;
 
                 let url = format!("{}{}", host.trim_end_matches('/'), endpoint);
                 info!("Making {:?} request to: {}", self.interface, url);
@@ -527,6 +574,7 @@ impl HostManager {
                                                 asset_id,
                                                 description.len()
                                             );
+                                            lease.succeed();
                                             return Ok(ImageAnalysisResult {
                                                 description,
                                                 asset_id,
@@ -557,6 +605,11 @@ impl HostManager {
                                 }
                             }
                         } else {
+                            let retry_after = response
+                                .headers()
+                                .get(RETRY_AFTER)
+                                .and_then(|value| value.to_str().ok())
+                                .and_then(|value| parse_retry_after(value, SystemTime::now()));
                             let response_text = response.text().await.unwrap_or_default();
                             error!(
                                 "{:?} HTTP error {} for {}: {}",
@@ -587,6 +640,11 @@ impl HostManager {
                             if !error.is_retryable() {
                                 return Err(error);
                             }
+                            failure = Some(if status == StatusCode::TOO_MANY_REQUESTS {
+                                Failure::RateLimited { retry_after }
+                            } else {
+                                Failure::Fault
+                            });
                             last_error = Some(error);
                         }
                     }
@@ -595,20 +653,25 @@ impl HostManager {
                             "{:?} request failed for {}: {}",
                             self.interface, asset_id, err
                         );
+                        failure = Some(Failure::Fault);
                         last_error = Some(AnalysisError::HttpClientError {
                             asset_id: Some(asset_id),
                             error: format_error_chain(&err),
                         });
                     }
                     Err(_) => {
+                        warn!(
+                            "{:?} request to {} timed out after {}s for {}",
+                            self.interface, host, self.timeout, asset_id
+                        );
+                        failure = Some(Failure::Fault);
                         last_error = Some(AnalysisError::AiRequestTimeout);
                     }
                 }
-                warn!(
-                    "Marking {:?} host as unavailable due to error: {}",
-                    self.interface, host
-                );
-                self.mark_host_unavailable(&host);
+                match failure {
+                    Some(kind) => lease.fail(kind),
+                    None => drop(lease),
+                }
             }
 
             if let Some(last_err) = &last_error
@@ -618,12 +681,18 @@ impl HostManager {
             }
 
             if self.max_retries.is_none_or(|max| attempt < max.get()) {
+                let backoff = exponential(
+                    self.retry_delay,
+                    attempt,
+                    self.breakers.config().max_cooldown,
+                );
+                let delay = backoff.saturating_add(jitter(backoff));
                 info!(
                     "All hosts failed for {}, waiting {}s before retry",
                     asset_id,
-                    self.retry_delay.as_secs()
+                    delay.as_secs()
                 );
-                tokio::time::sleep(self.retry_delay).await;
+                tokio::time::sleep(delay).await;
             } else {
                 break;
             }

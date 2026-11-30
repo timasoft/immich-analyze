@@ -4,6 +4,7 @@ use clap::Parser as _;
 use immich_analyze::{
     args::{Args, OverwritePolicy},
     asset_processing::{display_results, process_assets_concurrently},
+    circuit_breaker::BreakerConfig,
     config::MonitorConfig,
     health,
     host_manager::HostManager,
@@ -74,18 +75,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(args.timeout))
         .default_headers(default_headers())
         .build()?;
-    let host_manager = Arc::new(HostManager::new(
-        args.hosts.clone(),
-        args.interface,
-        http_client,
-        args.model_name.clone(),
-        args.timeout,
-        NonZeroU32::new(args.max_retries),
-        Duration::from_secs(args.retry_delay_seconds),
-        Duration::from_secs(args.unavailable_duration),
-        args.api_key.clone(),
-        args.max_image_size,
-    ));
+    let host_manager = Arc::new(
+        HostManager::new(
+            args.hosts.clone(),
+            args.interface,
+            http_client,
+            args.model_name.clone(),
+            args.timeout,
+            NonZeroU32::new(args.max_retries),
+            Duration::from_secs(args.retry_delay_seconds),
+            Duration::from_secs(args.unavailable_duration),
+            args.api_key.clone(),
+            args.max_image_size,
+        )
+        .with_breaker_config(BreakerConfig {
+            failure_threshold: args.breaker_failure_threshold,
+            base_cooldown: Duration::from_secs(args.unavailable_duration),
+            max_cooldown: Duration::from_secs(args.breaker_max_cooldown),
+            rate_limit_backoff: Duration::from_secs(args.retry_delay_seconds),
+        }),
+    );
 
     if !args.no_preflight_model_check
         && let Err(err) = host_manager

@@ -98,6 +98,8 @@ add_number IMMICH_ANALYZE_HEALTH_PORT --health-port
 add_number IMMICH_ANALYZE_API_POLL_INTERVAL --api-poll-interval
 add_number IMMICH_ANALYZE_MAX_RETRIES --max-retries
 add_number IMMICH_ANALYZE_RETRY_DELAY_SECONDS --retry-delay-seconds
+add_number IMMICH_ANALYZE_BREAKER_FAILURE_THRESHOLD --breaker-failure-threshold
+add_number IMMICH_ANALYZE_BREAKER_MAX_COOLDOWN --breaker-max-cooldown
 add_number IMMICH_ANALYZE_WAIT_TIMEOUT --wait-timeout
 add_number IMMICH_ANALYZE_WAIT_RETRY_INTERVAL --wait-retry-interval
 add_number IMMICH_ANALYZE_MAX_IMAGE_SIZE --max-image-size

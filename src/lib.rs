@@ -20,6 +20,7 @@
 
 pub mod args;
 pub mod asset_processing;
+pub mod circuit_breaker;
 pub mod config;
 pub mod error;
 pub mod health;
