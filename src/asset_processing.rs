@@ -12,9 +12,31 @@ use crate::{
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
-use std::sync::Arc;
+use log::{debug, warn};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+/// Seconds between Smart Search status checks while the queue is busy.
+const SMART_SEARCH_POLL_SECONDS: u64 = 60;
+
+/// Blocks until Immich's Smart Search queue is idle.
+///
+/// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
+async fn wait_for_smart_search_idle(provider: &ApiProvider) {
+    loop {
+        match provider.smart_search_idle().await {
+            Ok(true) => return,
+            Ok(false) => debug!("Immich Smart Search is busy; pausing analysis"),
+            Err(err) => warn!(
+                "Could not read Immich Smart Search status: {}",
+                err.user_message()
+            ),
+        }
+        mark_activity();
+        tokio::time::sleep(Duration::from_secs(SMART_SEARCH_POLL_SECONDS)).await;
+    }
+}
 
 async fn process_asset_with_existing_check(
     ctx: &ProcessingContext<'_>,
@@ -103,6 +125,9 @@ pub async fn process_assets_concurrently(
         async move {
             rust_i18n::set_locale(&lang);
             mark_activity();
+            if args.wait_for_smart_search {
+                wait_for_smart_search_idle(immich_api_provider).await;
+            }
             let thumbnail_data = match immich_api_provider
                 .clone()
                 .get_thumbnail_bytes(&asset_id, args.thumbnail_size)

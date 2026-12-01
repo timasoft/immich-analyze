@@ -76,6 +76,10 @@ if [ "${IMMICH_ANALYZE_ENRICH_PROMPT:-false}" = "true" ]; then
     args+=("--enrich-prompt")
 fi
 
+if [ "${IMMICH_ANALYZE_WAIT_FOR_SMART_SEARCH:-false}" = "true" ]; then
+    args+=("--wait-for-smart-search")
+fi
+
 if [ "${IMMICH_ANALYZE_PRESERVE_HUMAN:-false}" = "true" ]; then
     args+=("--preserve-human")
 fi

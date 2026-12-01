@@ -157,6 +157,9 @@ monitor.description_updated:
   ru: " Описание обновлено для: %{asset_id}"
 
 # Wait for Immich
+main.wait_for_smart_search:
+  en: " Analysis pauses while Immich Smart Search is busy"
+  ru: " Анализ приостанавливается, пока Smart Search в Immich занят"
 main.waiting_for_immich:
   en: " Waiting for Immich to become available (timeout: %{timeout}s)..."
   ru: " Ожидание доступности Immich (таймаут: %{timeout}с)..."
