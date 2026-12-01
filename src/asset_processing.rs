@@ -14,7 +14,7 @@ use crate::{
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
 use log::info;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -42,10 +42,10 @@ async fn process_asset_with_existing_check(
         .immich_api_provider
         .get_thumbnail_bytes(&asset_id, thumbnail_size)
         .await?;
-    progress
-        .lock()
-        .await
-        .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
+    progress.lock().await.set_message(&rust_i18n::t!(
+        "progress.processing",
+        asset_id = ctx.immich_api_provider.asset_label(&asset_id)
+    ));
 
     process_asset(ctx, image_data, asset_id, existing_description).await
 }
@@ -135,16 +135,17 @@ pub async fn process_assets_concurrently(
                 &progress_clone,
             )
             .await;
+            let label = immich_api_provider.asset_label(&asset_id);
             let message = match &result {
-                Ok(_) => rust_i18n::t!("progress.finished", asset_id = asset_id),
+                Ok(_) => rust_i18n::t!("progress.finished", asset_id = label),
                 Err(
                     AnalysisError::AlreadyProcessed { .. }
                     | AnalysisError::AssetNotFound { .. }
                     | AnalysisError::PermanentlyRejected { .. },
-                ) => rust_i18n::t!("progress.skipped", asset_id = asset_id),
+                ) => rust_i18n::t!("progress.skipped", asset_id = label),
                 Err(err) => rust_i18n::t!(
                     "progress.error",
-                    asset_id = asset_id,
+                    asset_id = label,
                     error = err.user_message()
                 ),
             };
@@ -157,9 +158,64 @@ pub async fn process_assets_concurrently(
     .await
 }
 
+/// Outcome counts for one Immich key (or the whole run).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RunCounts {
+    pub successful: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub blocked: u32,
+}
+
+impl RunCounts {
+    /// Adds one result in `category` (`success`, `failed`, `skipped` or `blocked`).
+    pub const fn record(&mut self, category: &str) {
+        match category.as_bytes() {
+            b"success" => self.successful = self.successful.saturating_add(1),
+            b"failed" => self.failed = self.failed.saturating_add(1),
+            b"skipped" => self.skipped = self.skipped.saturating_add(1),
+            b"blocked" => self.blocked = self.blocked.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        [self.successful, self.failed, self.skipped, self.blocked]
+            .into_iter()
+            .map(u64::from)
+            .sum()
+    }
+}
+
+/// Tallies batch results per owning Immich user (see [`ApiProvider::asset_owner_label`]).
+/// Empty with a single key, where the overall statistics already say everything.
+#[must_use]
+pub fn counts_per_owner(
+    results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
+    immich_api_provider: &ApiProvider,
+) -> BTreeMap<String, RunCounts> {
+    let mut per_owner: BTreeMap<String, RunCounts> = BTreeMap::new();
+    for (asset_id, result) in results {
+        let Some(owner) = Uuid::parse_str(asset_id)
+            .ok()
+            .and_then(|id| immich_api_provider.asset_owner_label(&id))
+        else {
+            continue;
+        };
+        let category = match result {
+            Ok(_) => "success",
+            Err(err) => handle_error_result(asset_id, err).0,
+        };
+        per_owner.entry(owner).or_default().record(category);
+    }
+    per_owner
+}
+
 pub fn display_results(
     results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
     use_sorting: bool,
+    immich_api_provider: &ApiProvider,
 ) {
     info!("{}", rust_i18n::t!("main.analysis_results"));
     info!("{}", "-".repeat(31));
@@ -200,6 +256,26 @@ pub fn display_results(
         info!("{line}");
     }
     print_statistics(successful, failed, skipped, blocked);
+    print_owner_statistics(&counts_per_owner(results, immich_api_provider));
+}
+
+/// One summary line per Immich key, e.g.
+/// `Melissa Marks: 812 successful, 3 failed, 0 skipped, 0 blocked (815 total)`.
+fn print_owner_statistics(per_owner: &BTreeMap<String, RunCounts>) {
+    if per_owner.is_empty() {
+        return;
+    }
+    info!("Per Immich key:");
+    for (owner, counts) in per_owner {
+        info!(
+            "  {owner}: {} successful, {} failed, {} skipped, {} blocked ({} total)",
+            counts.successful,
+            counts.failed,
+            counts.skipped,
+            counts.blocked,
+            counts.total()
+        );
+    }
 }
 
 fn handle_error_result(asset_id: &str, error: &AnalysisError) -> (&'static str, String) {

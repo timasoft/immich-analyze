@@ -363,6 +363,39 @@ impl ApiProvider {
             .map_or_else(|| number.to_string(), |name| format!("{number} ({name})"))
     }
 
+    /// Who an asset belongs to, for log lines: the user name behind the key that owns it (or,
+    /// when the owner has no configured key, the first key that listed it), or `key #N` when
+    /// that key's name is unknown. `None` with a single key (nothing to tell apart) or for an
+    /// asset no listing has reported.
+    #[must_use]
+    pub fn asset_owner_label(&self, asset_id: &Uuid) -> Option<String> {
+        if self.clients.len() < 2 {
+            return None;
+        }
+        let key = self.routing().preferred_key(asset_id)?;
+        let names = self
+            .key_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Some(
+            names
+                .get(key)
+                .and_then(Option::as_deref)
+                .map_or_else(|| format!("key #{}", key.saturating_add(1)), str::to_owned),
+        )
+    }
+
+    /// `asset_id` prefixed with its owner for log lines, e.g.
+    /// `[Eric Rickin] 944b4553-bba4-427d-9429-9ca94a76858f`; the bare ID when
+    /// [`Self::asset_owner_label`] has nothing to add.
+    #[must_use]
+    pub fn asset_label(&self, asset_id: &Uuid) -> String {
+        self.asset_owner_label(asset_id).map_or_else(
+            || asset_id.to_string(),
+            |owner| format!("[{owner}] {asset_id}"),
+        )
+    }
+
     /// Looks up the Immich user behind every key via `GET /api/users/me`, so log lines can
     /// name the person (`key #1 (Eric)`). Best-effort: a key whose lookup fails — typically
     /// because it lacks the `user.read` permission — keeps its plain number.

@@ -21,6 +21,7 @@ Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
 - Requests go to the asset owner's key first, then the others.
 - One key failing to list assets no longer stops the other keys, and assets visible to several keys are processed once.
 - Logs name each key's user (`key #1 (Eric)`) when the key has the optional `user.read` permission.
+- With several keys, every per-asset log line starts with the owner (`Skipped: [Eric] 944b...`), and the end-of-batch statistics add one line per key.
 
 **Reliability**
 - Immich connection failures are reported as such instead of as AI host failures.
@@ -395,6 +396,19 @@ How multiple keys are used:
   `0 assets`, check that key's permissions.
 - Partner/shared access is read-only in Immich. Assets whose owner has no key configured here
   can't get a description; they show up as failed writes.
+- Per-asset log lines name the owner before the asset ID, using the key's user name (or
+  `key #N` without `user.read`): `Finished processing: [Melissa] 82e3b430-...`. An asset whose
+  owner has no key here is labelled with the first key that listed it.
+- The statistics printed after the batch pass end with a per-key breakdown:
+
+  ```
+  Per Immich key:
+    Eric: 1204 successful, 2 failed, 21664 skipped, 0 blocked (22870 total)
+    Melissa: 86990 successful, 167 failed, 0 skipped, 0 blocked (87157 total)
+  ```
+
+  It is part of the final output, so `--no-final-output` turns it off too. Monitor mode has no
+  end of run and prints no summary.
 
 **Combined Mode with API Access and llama.cpp**
 ```bash
@@ -466,6 +480,7 @@ Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
 ```
 2026-11-28 16:40:12.345 -05:00 INFO   Monitoring mode activated
 2026-11-28 16:40:13.002 -05:00 INFO  Immich key #1: 4210 assets listed (4210 new, 0 also visible to an earlier key)
+2026-11-28 16:40:13.120 -05:00 INFO      Skipped: [Eric] 944b4553-bba4-427d-9429-9ca94a76858f
 2026-11-28 16:41:02.877 -05:00 WARN  Asset 6f1c... failed, retry 1/5 in 10s: Failed to connect to Immich ...
 ```
 
