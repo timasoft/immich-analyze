@@ -2,6 +2,7 @@
 
 use clap::Parser as _;
 use immich_analyze::{
+    api,
     args::{Args, OverwritePolicy},
     asset_processing::{display_results, process_assets_concurrently},
     config::MonitorConfig,
@@ -39,8 +40,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start health check HTTP server for Docker HEALTHCHECK
     let health_port = args.health_port;
+    let idle_healthy = args.api;
     tokio::spawn(async move {
-        health::start_health_server(health_port).await;
+        health::start_health_server_with_idle(health_port, idle_healthy).await;
     });
 
     // Create data access based on mode
@@ -111,7 +113,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    if args.combined {
+    if args.api {
+        api::run(args, immich_api_provider, final_locale, host_manager).await?;
+    } else if args.combined {
         run_combined_mode(
             args.clone(),
             immich_api_provider,

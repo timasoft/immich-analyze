@@ -1,0 +1,17 @@
+# Set these variables in .env or your shell. Retain your existing Docker
+# networks so this service can reach Immich and the model server.
+services:
+  immich-analyze:
+    image: ghcr.io/timasoft/immich-analyze:main
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      IMMICH_API_URL: ${IMMICH_API_URL:?Set your Immich server URL}
+      IMMICH_API_KEY: ${IMMICH_API_KEY:?Set your Immich API key}
+      IMMICH_ANALYZE_MODE: api
+      IMMICH_ANALYZE_API_TOKEN: ${IMMICH_ANALYZE_API_TOKEN:?Set a random API bearer token}
+      IMMICH_ANALYZE_INTERFACE: ${IMMICH_ANALYZE_INTERFACE:-ollama}
+      IMMICH_ANALYZE_HOSTS: ${IMMICH_ANALYZE_HOSTS:-http://ollama:11434}
+      IMMICH_ANALYZE_MODEL_NAME: ${IMMICH_ANALYZE_MODEL_NAME:-qwen3-vl:4b-thinking-q4_K_M}
+      IMMICH_ANALYZE_MAX_RETRIES: "3"

@@ -21,6 +21,9 @@ args=()
 # Add mode
 MODE="${IMMICH_ANALYZE_MODE:-combined}"
 case "$MODE" in
+    api)
+        args+=("--api")
+        ;;
     monitor)
         args+=("--monitor")
         ;;
@@ -31,7 +34,7 @@ case "$MODE" in
         # No mode flag needed — batch is the default
         ;;
     *)
-        echo "ERROR: IMMICH_ANALYZE_MODE must be one of: monitor, combined, batch (got: $MODE)"
+        echo "ERROR: IMMICH_ANALYZE_MODE must be one of: api, monitor, combined, batch (got: $MODE)"
         exit 1
         ;;
 esac

@@ -45,6 +45,15 @@ pub enum OverwritePolicy {
 #[command(author, version, about, long_about = None)]
 #[expect(clippy::struct_excessive_bools)]
 pub struct Args {
+    /// Serve submitted assets only; never scan or monitor the library
+    #[arg(long, conflicts_with_all = ["monitor", "combined"])]
+    pub api: bool,
+    /// HTTP address for API-only mode
+    #[arg(long, env = "IMMICH_ANALYZE_API_BIND", default_value = "0.0.0.0:8080")]
+    pub api_bind: std::net::SocketAddr,
+    /// Bearer token required by POST /analyze (required in API-only mode)
+    #[arg(long, env = "IMMICH_ANALYZE_API_TOKEN", hide_env_values = true)]
+    pub api_token: Option<String>,
     /// Enable API monitoring mode
     #[arg(short, long)]
     pub monitor: bool,

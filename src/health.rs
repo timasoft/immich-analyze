@@ -34,6 +34,11 @@ pub fn mark_activity() {
 ///
 /// Runs as a background task — if the port is already in use, logs a warning and exits silently.
 pub async fn start_health_server(port: u16) {
+    start_health_server_with_idle(port, false).await;
+}
+
+/// Start a health server that can consider intentional API-mode idleness healthy.
+pub async fn start_health_server_with_idle(port: u16, idle_healthy: bool) {
     if port == 0 {
         return;
     }
@@ -62,7 +67,8 @@ pub async fn start_health_server(port: u16) {
 
                         let now = timestamp_secs();
                         let last_activity = get_tracker().load(Ordering::Relaxed);
-                        let is_healthy = now.saturating_sub(last_activity) < ACTIVITY_TIMEOUT_SECS;
+                        let is_healthy = idle_healthy
+                            || now.saturating_sub(last_activity) < ACTIVITY_TIMEOUT_SECS;
 
                         let response = if request.starts_with("GET /health") && is_healthy {
                             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOK"
