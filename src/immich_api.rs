@@ -119,6 +119,30 @@ struct AssetSearchResult {
     next_page: Option<String>,
 }
 
+/// Response of `GET /api/jobs`; only the Smart Search queue is read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobsStatus {
+    pub smart_search: JobQueueStatus,
+}
+
+/// Status of one Immich job queue.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobQueueStatus {
+    pub job_counts: JobCounts,
+}
+
+/// Number of jobs in each state for one queue.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCounts {
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default)]
+    pub waiting: u64,
+}
+
 /// Provider for accessing Immich data via the REST API.
 /// Supports multiple API keys for multi-user setups.
 #[derive(Clone)]
@@ -267,6 +291,63 @@ impl ApiProvider {
             info!("Attempt {attempt}, retrying in {retry_interval}s (last error: {last_err})");
             tokio::time::sleep(Duration::from_secs(retry_interval)).await;
         }
+    }
+
+    /// Reports whether Immich's Smart Search queue is idle (nothing waiting or running).
+    ///
+    /// Calls `GET /api/jobs` (requires `job.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the jobs URL cannot be built,
+    /// [`AnalysisError::HttpError`] or [`AnalysisError::HttpClientError`] when the request fails,
+    /// and [`AnalysisError::JsonParsing`] when the response is not a jobs payload.
+    pub async fn smart_search_idle(&self) -> Result<bool, AnalysisError> {
+        let url = self
+            .base_url
+            .join("/api/jobs")
+            .map_err(|err| AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            })?;
+
+        let mut last_error = None;
+        for client in &self.clients {
+            match client.get(url.clone()).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let jobs: JobsStatus =
+                        resp.json()
+                            .await
+                            .map_err(|err| AnalysisError::HttpClientError {
+                                asset_id: None,
+                                error: format!(
+                                    "unexpected jobs response: {}",
+                                    format_error_chain(&err)
+                                ),
+                            })?;
+                    let counts = jobs.smart_search.job_counts;
+                    return Ok(counts.waiting == 0 && counts.active == 0);
+                }
+                Ok(resp) => {
+                    last_error = Some(AnalysisError::HttpError {
+                        status: resp.status(),
+                        subject: Subject::AssetsList,
+                        response: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                Err(err) => {
+                    last_error = Some(AnalysisError::HttpClientError {
+                        asset_id: None,
+                        error: format_error_chain(&err),
+                    });
+                }
+            }
+        }
+
+        Err(
+            last_error.unwrap_or_else(|| AnalysisError::HttpClientError {
+                asset_id: None,
+                error: "No API keys available".to_owned(),
+            }),
+        )
     }
 
     /// Fetches the analyzable assets from the Immich library.

@@ -151,6 +151,9 @@ pub struct Args {
     /// Disable waiting for Immich to become available on startup
     #[arg(long, default_value_t = false)]
     pub no_wait_for_immich: bool,
+    /// Pause analysis while Immich's Smart Search queue has waiting or active jobs (useful when Immich's machine learning and the AI backend share one GPU)
+    #[arg(long, default_value_t = false)]
+    pub wait_for_smart_search: bool,
     /// Maximum time in seconds to wait for Immich to become available (0 = no limit)
     #[arg(long, default_value_t = 120)]
     pub wait_timeout: u64,

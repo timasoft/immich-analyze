@@ -228,6 +228,10 @@ async fn run_batch_mode(
         OverwritePolicy::None => {}
     }
 
+    if args.wait_for_smart_search {
+        println!("{}", rust_i18n::t!("main.wait_for_smart_search"));
+    }
+
     let progress = Arc::new(tokio::sync::Mutex::new(Indicator::new(
         assets.len() as u64,
         &rust_i18n::t!("progress.processing_complete"),
