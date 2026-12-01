@@ -33,9 +33,10 @@ pub async fn process_new_asset(
     image_data: Bytes,
     asset_id: Uuid,
 ) -> Result<(), AnalysisError> {
+    let label = ctx.immich_api_provider.asset_label(&asset_id);
     info!(
         "{}",
-        rust_i18n::t!("monitor.asset_detected", asset_id = asset_id)
+        rust_i18n::t!("monitor.asset_detected", asset_id = label)
     );
 
     let existing_description = match check_overwrite_policy(
@@ -48,7 +49,7 @@ pub async fn process_new_asset(
         Ok(OverwriteDecision::Skip) => {
             info!(
                 "{}",
-                rust_i18n::t!("monitor.asset_already_described", asset_id = asset_id)
+                rust_i18n::t!("monitor.asset_already_described", asset_id = label)
             );
             return Ok(());
         }
@@ -57,7 +58,7 @@ pub async fn process_new_asset(
                 "{}",
                 rust_i18n::t!(
                     "error.permanently_rejected",
-                    asset_id = asset_id,
+                    asset_id = label,
                     reason = reason
                 )
             );
@@ -94,7 +95,7 @@ pub async fn process_new_asset(
     if !rejected {
         info!(
             "{}",
-            rust_i18n::t!("monitor.processing_success", asset_id = asset_id)
+            rust_i18n::t!("monitor.processing_success", asset_id = label)
         );
     }
 
@@ -116,14 +117,14 @@ pub async fn process_new_asset(
             "{}",
             rust_i18n::t!(
                 "error.permanently_rejected",
-                asset_id = asset_id,
+                asset_id = label,
                 reason = analysis.description
             )
         );
     } else {
         info!(
             "{}",
-            rust_i18n::t!("monitor.description_updated", asset_id = asset_id)
+            rust_i18n::t!("monitor.description_updated", asset_id = label)
         );
     }
 
@@ -305,7 +306,10 @@ async fn handle_api_poll(
             known_assets.insert(asset.id);
             info!(
                 "{}",
-                rust_i18n::t!("monitor.api_asset_queued", asset_id = asset.id.to_string())
+                rust_i18n::t!(
+                    "monitor.api_asset_queued",
+                    asset_id = bg_ctx.immich_api_provider.asset_label(&asset.id)
+                )
             );
         }
     }
@@ -339,7 +343,7 @@ fn spawn_due_retries(config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
                 "{}",
                 rust_i18n::t!(
                     "monitor.retry_started",
-                    asset_id = asset_id,
+                    asset_id = bg_ctx.immich_api_provider.asset_label(&asset_id),
                     attempt = failures,
                     max = config.monitor_retry_attempts
                 )
@@ -406,6 +410,7 @@ fn record_outcome(
     asset_id: Uuid,
     result: Result<(), AnalysisError>,
 ) {
+    let label = bg_ctx.immich_api_provider.asset_label(&asset_id);
     let mut retries = lock(&bg_ctx.retries);
     let err = match result {
         Ok(()) => {
@@ -420,7 +425,7 @@ fn record_outcome(
         drop(retries);
         if !err.is_silent_background_error() {
             error!(
-                "Background processing error for: {asset_id}: {}",
+                "Background processing error for: {label}: {}",
                 err.user_message()
             );
         }
@@ -440,7 +445,7 @@ fn record_outcome(
             "{}",
             rust_i18n::t!(
                 "monitor.retry_giving_up",
-                asset_id = asset_id,
+                asset_id = label,
                 attempts = failures,
                 error = err.user_message()
             )
@@ -463,7 +468,7 @@ fn record_outcome(
         "{}",
         rust_i18n::t!(
             "monitor.retry_scheduled",
-            asset_id = asset_id,
+            asset_id = label,
             attempt = failures,
             max = max,
             delay = delay.as_secs(),

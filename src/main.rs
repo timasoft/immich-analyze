@@ -223,7 +223,7 @@ async fn run_batch_mode(
             .await;
 
     if !args.no_final_output {
-        display_results(&results, args.max_concurrent > 1);
+        display_results(&results, args.max_concurrent > 1, immich_api_provider);
     }
     Ok(())
 }

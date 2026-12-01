@@ -8,7 +8,9 @@
 
 use immich_analyze::{
     args::OverwritePolicy,
+    asset_processing::{RunCounts, counts_per_owner},
     error::AnalysisError,
+    host_manager::ImageAnalysisResult,
     immich_api::ApiProvider,
     utils::{OverwriteDecision, check_overwrite_policy},
 };
@@ -456,4 +458,132 @@ async fn key_labels_show_the_user_name_when_the_key_may_read_it() {
         "8",
         "out-of-range keys still get a number"
     );
+}
+
+/// Mounts `/api/users/me` so key #1 is "Eric" and key #2 lacks `user.read` (stays unnamed).
+async fn mount_user_names(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/api/users/me"))
+        .and(header("x-api-key", KEY_ONE))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "Eric" })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/users/me"))
+        .and(header("x-api-key", KEY_TWO))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(server)
+        .await;
+}
+
+/// Log lines name the owning user before the asset ID, so a multi-user run shows whose photo
+/// each line is about; an unnamed key falls back to its number, an unlisted asset to its ID.
+#[tokio::test]
+async fn asset_labels_name_the_owning_key() {
+    let server = MockServer::start().await;
+    mount_user_names(&server).await;
+    mount_search(
+        &server,
+        KEY_ONE,
+        ResponseTemplate::new(200).set_body_json(search_page(&[(ASSET_ONE, USER_ONE)])),
+    )
+    .await;
+    mount_search(
+        &server,
+        KEY_TWO,
+        ResponseTemplate::new(200).set_body_json(search_page(&[(ASSET_TWO, USER_TWO)])),
+    )
+    .await;
+    let provider = provider(&server);
+    provider.resolve_key_names().await;
+    provider.get_assets().await.expect("listing succeeds");
+
+    assert_eq!(
+        provider.asset_label(&ASSET_ONE),
+        format!("[Eric] {ASSET_ONE}")
+    );
+    assert_eq!(
+        provider.asset_label(&ASSET_TWO),
+        format!("[key #2] {ASSET_TWO}")
+    );
+    assert_eq!(
+        provider.asset_label(&ASSET_TWO_B),
+        ASSET_TWO_B.to_string(),
+        "an asset no listing reported keeps its bare ID"
+    );
+}
+
+/// With one key there is nobody to tell apart, so labels stay the bare ID.
+#[tokio::test]
+async fn single_key_labels_are_the_bare_id() {
+    let server = MockServer::start().await;
+    mount_search(
+        &server,
+        KEY_ONE,
+        ResponseTemplate::new(200).set_body_json(search_page(&[(ASSET_ONE, USER_ONE)])),
+    )
+    .await;
+    let provider = ApiProvider::new(&server.uri(), &[KEY_ONE.to_owned()]).expect("valid provider");
+    provider.get_assets().await.expect("listing succeeds");
+
+    assert_eq!(provider.asset_label(&ASSET_ONE), ASSET_ONE.to_string());
+    assert_eq!(provider.asset_owner_label(&ASSET_ONE), None);
+}
+
+/// The end-of-run summary counts each key's outcomes separately.
+#[tokio::test]
+async fn batch_results_are_counted_per_key() {
+    let server = MockServer::start().await;
+    mount_user_names(&server).await;
+    mount_search(
+        &server,
+        KEY_ONE,
+        ResponseTemplate::new(200).set_body_json(search_page(&[(ASSET_ONE, USER_ONE)])),
+    )
+    .await;
+    mount_search(
+        &server,
+        KEY_TWO,
+        ResponseTemplate::new(200).set_body_json(search_page(&[
+            (ASSET_TWO, USER_TWO),
+            (ASSET_TWO_B, USER_TWO),
+        ])),
+    )
+    .await;
+    let provider = provider(&server);
+    provider.resolve_key_names().await;
+    provider.get_assets().await.expect("listing succeeds");
+
+    let results = vec![
+        (
+            ASSET_ONE.to_string(),
+            Err(AnalysisError::AlreadyProcessed {
+                asset_id: ASSET_ONE,
+            }),
+        ),
+        (
+            ASSET_TWO.to_string(),
+            Ok(ImageAnalysisResult {
+                description: "a cat".to_owned(),
+                asset_id: ASSET_TWO,
+            }),
+        ),
+        (
+            ASSET_TWO_B.to_string(),
+            Err(AnalysisError::AiRequestTimeout),
+        ),
+    ];
+
+    let per_owner = counts_per_owner(&results, &provider);
+
+    assert_eq!(
+        per_owner.get("Eric"),
+        Some(&RunCounts {
+            skipped: 1,
+            ..RunCounts::default()
+        })
+    );
+    let second = per_owner.get("key #2").expect("key #2 has results");
+    assert_eq!((second.successful, second.failed), (1, 1));
+    assert_eq!(second.total(), 2);
 }
