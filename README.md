@@ -14,7 +14,7 @@ I am in no way a programmer, and I don't understand Rust at all. The changes in 
 
 ## What this fork changes
 
-Version 1.2.0, compared with upstream 0.6.1 (modified November 2026).
+Compared with upstream 0.6.1 (modified November 2026). For the current version see the [tags](https://github.com/upmcplanetracker/immich-analyze/tags); `immich-analyze --version` reports the one you are running.
 
 **Multiple API keys**
 - An asset owned by the second or a later user is no longer skipped as "not found" after only the first key was tried. An asset is missing only when every key says so.

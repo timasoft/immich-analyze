@@ -107,7 +107,7 @@ fn extract_blocked_reason_finds_marker_inside_a_longer_description() {
 fn default_headers_identify_the_client() {
     let headers = default_headers();
 
-    let expected = format!("immich-analyze/{}", env!("CARGO_PKG_VERSION"));
+    let expected = format!("immich-analyze/{}", immich_analyze::VERSION);
     assert_eq!(
         headers.get(USER_AGENT).map(|value| value.to_str().ok()),
         Some(Some(expected.as_str()))

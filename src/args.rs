@@ -44,7 +44,7 @@ pub enum OverwritePolicy {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 #[expect(clippy::struct_excessive_bools)]
 pub struct Args {
     /// Enable API monitoring mode

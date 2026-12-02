@@ -59,10 +59,11 @@ pub fn extract_blocked_reason(description: &str) -> Option<String> {
 #[must_use]
 pub fn default_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        USER_AGENT,
-        HeaderValue::from_static(concat!("immich-analyze/", env!("CARGO_PKG_VERSION"))),
-    );
+    // A version string is plain ASCII in practice; fall back to the bare product
+    // name rather than fail if a build was stamped with something unusable.
+    let user_agent = HeaderValue::from_str(&format!("immich-analyze/{}", crate::VERSION))
+        .unwrap_or_else(|_| HeaderValue::from_static("immich-analyze"));
+    headers.insert(USER_AGENT, user_agent);
     headers
 }
 

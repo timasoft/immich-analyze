@@ -25,7 +25,12 @@ RUN mkdir src && \
 # than the placeholder build above.
 COPY locales/ ./locales/
 COPY src/ ./src/
+# VERSION is the release version (git tag without the leading `v`), passed by CI as a
+# build arg and compiled in as `immich_analyze::VERSION`. Left empty for local image
+# builds, which then report <Cargo version>-dev.
+ARG VERSION=""
 RUN touch src/main.rs src/lib.rs && \
+    if [ -n "${VERSION}" ]; then export IMMICH_ANALYZE_VERSION="${VERSION#v}"; fi && \
     cargo build --release --locked
 
 # ---- Stage 2: runtime -------------------------------------------------------
@@ -53,7 +58,7 @@ ENV IMMICH_ANALYZE_HEALTH_PORT=3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD test "${IMMICH_ANALYZE_HEALTH_PORT}" = "0" || curl -fsS "http://127.0.0.1:${IMMICH_ANALYZE_HEALTH_PORT}/health" || exit 1
 
-ARG VERSION=1.2.0
+ARG VERSION="dev"
 LABEL org.opencontainers.image.title="immich-analyze" \
       org.opencontainers.image.description="Immich image analysis service with AI-powered descriptions" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/immich-analyze" \
