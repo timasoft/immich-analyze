@@ -1,10 +1,16 @@
-name: Docker (manual, amd64)
+name: Docker (amd64)
 
-# Manually build the image for linux/amd64 from a git tag and push it to GHCR.
-# By default the newest v* tag (by version order) is built; set `tag` to build a specific one.
+# Build the image for linux/amd64 from a git tag and push it to GHCR.
+# - Automatically on every pushed v* tag: builds that tag, and moves :latest only
+#   if it is the newest v* tag (so pushing an older backport tag won't steal :latest).
+# - Manually via workflow_dispatch: by default the newest v* tag (by version order)
+#   is built; set `tag` to build a specific one.
 # Pushes :<tag> (e.g. v1.2.0), :<version> (1.2.0) and, unless disabled, :latest.
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -21,7 +27,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 concurrency:
-  group: docker-manual-amd64
+  group: docker-amd64-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -42,22 +48,34 @@ jobs:
         id: tag
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_TAG}" ]; then
+          newest="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+          if [ "${EVENT_NAME}" = "push" ]; then
+            tag="${REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
             tag="${INPUT_TAG}"
             if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
               echo "::error::Tag '${tag}' does not exist in this repository"
               exit 1
             fi
           else
-            tag="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+            tag="${newest}"
             if [ -z "${tag}" ]; then
               echo "::error::No v* tags found. Create one first (e.g. git tag v1.2.0 && git push origin v1.2.0)"
               exit 1
             fi
           fi
+          if [ "${EVENT_NAME}" = "push" ]; then
+            if [ "${tag}" = "${newest}" ]; then latest=true; else latest=false; fi
+          else
+            latest="${INPUT_PUSH_LATEST:-true}"
+          fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Building tag ${tag} ($(git rev-parse --short "refs/tags/${tag}^{commit}"))" >> "$GITHUB_STEP_SUMMARY"
 
@@ -82,7 +100,7 @@ jobs:
           tags: |
             type=raw,value=${{ steps.tag.outputs.tag }}
             type=raw,value=${{ steps.tag.outputs.version }}
-            type=raw,value=latest,enable=${{ inputs.push_latest }}
+            type=raw,value=latest,enable=${{ steps.tag.outputs.latest }}
           labels: |
             org.opencontainers.image.version=${{ steps.tag.outputs.version }}
 
