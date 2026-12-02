@@ -7,12 +7,17 @@ RUN apk add --no-cache build-base
 
 WORKDIR /app
 
-# Compile the dependencies on their own, against empty crate roots, so this layer
-# stays cached until Cargo.toml or Cargo.lock change.
+# Compile the dependencies on their own, against placeholder crate roots, so this
+# layer stays cached until Cargo.toml or Cargo.lock change.
+# The placeholders `extern crate` every [dependencies] entry (generated from
+# Cargo.toml, `-` -> `_`) so the unused-dependency lint stays quiet here; an
+# empty stub would flag every dependency. The real build below keeps the lint.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && \
-    echo 'fn main() {}' > src/main.rs && \
-    touch src/lib.rs && \
+    sed -n '/^\[dependencies\]/,/^\[/{/^[A-Za-z0-9_-][A-Za-z0-9_-]* *=/{s/ *=.*//;s/-/_/g;s/.*/extern crate & as _;/p;};}' \
+        Cargo.toml > src/lib.rs && \
+    pkg="$(sed -n 's/^name *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr '-' '_')" && \
+    { cat src/lib.rs; echo "extern crate ${pkg} as _;"; echo 'fn main() {}'; } > src/main.rs && \
     cargo build --release --locked && \
     rm -rf src
 
