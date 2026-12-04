@@ -41,7 +41,7 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Russian localization and language selection are removed: no `--lang`, no `IMMICH_ANALYZE_LANG`.
 
 **Container and project**
-- Image published to `ghcr.io/upmcplanetracker/immich-analyze` (amd64 only) by a manually started workflow.
+- Image published to `ghcr.io/upmcplanetracker/immich-analyze` for `linux/amd64` and `linux/arm64`, built on every `v*` tag (or started by hand).
 - Smaller Dockerfile without unused OpenSSL packages, with cached dependency builds, a fixed non-root user (UID 10001) and a health check that passes when the health server is disabled.
 - The entry point warns about invalid numeric settings instead of silently ignoring them.
 - Nix support is removed; the project builds with plain cargo.
@@ -78,7 +78,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 
 ## Installation
 
-Images are published for `linux/amd64` as `ghcr.io/upmcplanetracker/immich-analyze`. To build one yourself instead:
+Images are published for `linux/amd64` and `linux/arm64` as `ghcr.io/upmcplanetracker/immich-analyze` (one multi-arch tag; your runtime pulls the right one). To build one yourself instead:
 
 ```bash
 git clone https://github.com/upmcplanetracker/immich-analyze
@@ -640,7 +640,7 @@ cargo test
 tests/entrypoint_test.sh
 ```
 
-To publish an image, push a `v*` tag, then run the **Docker (manual, amd64)** workflow from the Actions tab.
+To publish an image, push a `v*` tag; the **Docker** workflow builds amd64 and arm64 natively and pushes one multi-arch tag. It can also be started by hand from the Actions tab to rebuild an existing tag.
 
 ## License
 
