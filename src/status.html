@@ -73,19 +73,19 @@
 const STRINGS = {
   en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
         blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
-        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", monitor: "new assets (monitor)",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", measuring: "measuring…", monitor: "new assets (monitor)",
         nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
         open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
         units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
   fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
         blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
-        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", monitor: "nouvelles photos (surveillance)",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
         nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
         open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
         units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
   ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
         blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
-        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", monitor: "новые файлы (мониторинг)",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
         nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
         open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
         units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
@@ -138,7 +138,8 @@ function render(data) {
   const monitorTotal = m.described + m.skipped + m.blocked + m.failed;
   if (monitorTotal) $("progress-detail").textContent += ` · ${fmt.format(m.described)} ${T.monitor}`;
   $("rate").textContent = fmt.format(data.rate_per_hour);
-  $("eta").textContent = data.eta_seconds == null ? "–"
+  const measuring = data.batch.remaining > 0 && data.running.length > 0;
+  $("eta").textContent = data.eta_seconds == null ? (measuring ? T.measuring : "–")
     : new Date((data.now + data.eta_seconds) * 1000).toLocaleString(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
       + ` (${duration(data.eta_seconds)})`;
   for (const key of ["described", "skipped", "blocked", "failed"]) $(key).textContent = fmt.format(b[key] + m[key]);

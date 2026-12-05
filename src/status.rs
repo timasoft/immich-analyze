@@ -19,6 +19,8 @@ use uuid::Uuid;
 pub const RECENT_CAPACITY: usize = 12;
 /// Window used to compute the throughput, in seconds.
 pub const RATE_WINDOW_SECS: u64 = 3600;
+/// Processing time needed before an estimated finish time is given, in seconds.
+pub const MIN_ETA_WINDOW_SECS: u64 = 600;
 
 const PAGE: &str = include_str!("status.html");
 
@@ -91,6 +93,7 @@ impl Counters {
 
 struct Tracker {
     started_at: u64,
+    processing_since: Option<u64>,
     batch_listing: bool,
     batch_total: Option<u64>,
     batch: Counters,
@@ -104,6 +107,7 @@ impl Tracker {
     const fn new(now: u64) -> Self {
         Self {
             started_at: now,
+            processing_since: None,
             batch_listing: false,
             batch_total: None,
             batch: Counters {
@@ -125,6 +129,7 @@ impl Tracker {
     }
 
     fn start(&mut self, asset_id: Uuid, source: Source, thumbnail: Bytes, now: u64) {
+        self.processing_since.get_or_insert(now);
         self.running.retain(|item| item.asset_id != asset_id);
         self.running.push(Running {
             asset_id,
@@ -175,12 +180,17 @@ impl Tracker {
         }
     }
 
-    /// Descriptions per hour over the last [`RATE_WINDOW_SECS`] (or since start if shorter).
+    /// Seconds of processing the throughput is measured over: since the first asset started
+    /// (listing the library can take minutes and must not count), at most [`RATE_WINDOW_SECS`].
+    fn rate_window(&self, now: u64) -> u64 {
+        let since = self.processing_since.unwrap_or(now);
+        now.saturating_sub(since).clamp(1, RATE_WINDOW_SECS)
+    }
+
+    /// Descriptions per hour over the last [`RATE_WINDOW_SECS`] of processing.
     fn rate_per_hour(&self, now: u64) -> u64 {
-        let window = now
-            .saturating_sub(self.started_at)
-            .clamp(1, RATE_WINDOW_SECS);
-        let oldest = now.saturating_sub(RATE_WINDOW_SECS);
+        let window = self.rate_window(now);
+        let oldest = now.saturating_sub(window);
         let count = u64::try_from(
             self.described_at
                 .iter()
@@ -209,7 +219,9 @@ impl Tracker {
         let done = self.batch.done();
         let remaining = self.batch_total.map(|total| total.saturating_sub(done));
         let rate_per_hour = self.rate_per_hour(now);
-        let eta_seconds = remaining.and_then(|left| {
+        // Too early, the estimate swings wildly: wait for a few minutes of measurements.
+        let measured_enough = self.rate_window(now) >= MIN_ETA_WINDOW_SECS;
+        let eta_seconds = remaining.filter(|_| measured_enough).and_then(|left| {
             left.saturating_mul(3600)
                 .checked_div(rate_per_hour)
                 .filter(|_| left > 0)
@@ -528,6 +540,7 @@ mod tests {
     #[test]
     fn rate_and_eta_follow_the_last_hour() {
         let mut tracker = Tracker::new(0);
+        tracker.processing_since = Some(0);
         tracker.batch_total = Some(110);
         // 10 descriptions in the first hour, then 10 more in the second one.
         for value in 0..20_u64 {
@@ -544,5 +557,28 @@ mod tests {
         assert_eq!(snapshot.rate_per_hour, 10);
         assert_eq!(snapshot.batch.remaining, Some(90));
         assert_eq!(snapshot.eta_seconds, Some(32_400));
+    }
+
+    #[test]
+    fn rate_ignores_the_time_spent_listing_and_eta_waits_for_enough_data() {
+        // Five minutes listing the library, then four descriptions in the first minute.
+        let mut tracker = Tracker::new(0);
+        tracker.batch_total = Some(1_000);
+        for value in 0..4_u64 {
+            tracker.start(id(u128::from(value)), Source::Batch, Bytes::new(), 300);
+            tracker.finish(
+                id(u128::from(value)),
+                Source::Batch,
+                Outcome::Described(String::new()),
+                360,
+            );
+        }
+        let early = tracker.snapshot(360, None);
+        assert_eq!(early.rate_per_hour, 240);
+        assert_eq!(early.eta_seconds, None);
+
+        let later = tracker.snapshot(900, None);
+        assert_eq!(later.rate_per_hour, 24);
+        assert!(later.eta_seconds.is_some());
     }
 }
