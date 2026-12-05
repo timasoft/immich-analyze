@@ -1,4 +1,4 @@
-use immich_analyze::prompt_enricher::{DEFAULT_TAG_LIMIT, PromptContext};
+use immich_analyze::prompt_enricher::{DEFAULT_TAG_LIMIT, PromptContext, calculate_age};
 
 const BASE_PROMPT: &str = "Describe the image.";
 
@@ -278,4 +278,21 @@ fn limiting_tags_leaves_the_existing_description_and_stored_tags_alone() {
 
     assert!(prompt.contains(&format!("Existing description: {description}")));
     assert_eq!(context.tags, owned(&["2024-03-15", "beach"]));
+}
+
+#[test]
+fn leap_day_birthdays_count_from_march_first_in_other_years() {
+    let born = Some("2000-02-29");
+    assert_eq!(
+        calculate_age(born, Some("2023-02-28T12:00:00.000Z")),
+        Some(22)
+    );
+    assert_eq!(
+        calculate_age(born, Some("2023-03-01T12:00:00.000Z")),
+        Some(23)
+    );
+    assert_eq!(
+        calculate_age(born, Some("2024-02-29T12:00:00.000Z")),
+        Some(24)
+    );
 }

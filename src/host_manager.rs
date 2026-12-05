@@ -5,7 +5,7 @@ use crate::{
         parse_retry_after,
     },
     error::{AnalysisError, Subject},
-    health::mark_activity,
+    health::{mark_activity, sleep_with_heartbeat},
     utils::{
         ProviderMessageClass, classify_provider_message, closest_name, format_error_chain,
         image_bytes_to_png_base64, is_model_served,
@@ -464,9 +464,9 @@ impl HostManager {
         loop {
             attempt = attempt.saturating_add(1);
 
-            if self.max_retries.is_some() || attempt > 1 {
+            if attempt > 1 {
                 info!(
-                    "Retry attempt {}/{} for image {}",
+                    "Attempt {}/{} for image {}",
                     attempt,
                     self.max_retries
                         .map_or_else(|| "∞".to_owned(), |max| max.to_string()),
@@ -497,6 +497,9 @@ impl HostManager {
                 let url = format!("{}{}", host.trim_end_matches('/'), endpoint);
                 info!("Making {:?} request to: {}", self.interface, url);
 
+                // A single analysis can legitimately take up to `--timeout`; the health
+                // endpoint's stale limit is derived from it, see `health::stale_after`.
+                mark_activity();
                 let mut request = self.client.post(&url).json(&request_body);
 
                 if self.interface.supports_bearer_auth() {
@@ -668,6 +671,7 @@ impl HostManager {
                         last_error = Some(AnalysisError::AiRequestTimeout);
                     }
                 }
+                mark_activity();
                 match failure {
                     Some(kind) => lease.fail(kind),
                     None => drop(lease),
@@ -692,7 +696,7 @@ impl HostManager {
                     asset_id,
                     delay.as_secs()
                 );
-                tokio::time::sleep(delay).await;
+                sleep_with_heartbeat(delay).await;
             } else {
                 break;
             }

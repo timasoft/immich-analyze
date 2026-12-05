@@ -4,6 +4,7 @@ use crate::{
     utils::{default_headers, format_error_chain},
 };
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use log::{debug, info, warn};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header::HeaderValue};
 use serde::Deserialize;
@@ -34,6 +35,17 @@ pub struct AssetResponse {
     pub exif_info: Option<ExifInfo>,
     #[serde(default)]
     pub thumbhash: Option<String>,
+    /// When the asset was uploaded to Immich (Immich ≥ 1.142; absent on older servers).
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+/// An asset listed before Immich generated its thumbnail, see [`AssetListing::pending`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingAsset {
+    pub id: Uuid,
+    /// Upload time, when the server reports it.
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 /// Person info from Immich API (subset of `PersonWithFacesResponseDto`).
@@ -129,6 +141,10 @@ pub struct AssetListing {
     pub assets: Vec<AssetRef>,
     /// Number of keys whose listing failed. Their assets are missing from `assets`.
     pub failed_keys: usize,
+    /// Assets listed without a generated thumbnail yet (no `thumbhash`), de-duplicated and
+    /// excluding any asset another key listed with a thumbnail. Immich generates thumbnails in
+    /// a job queue after the upload, so these usually become analyzable a little later.
+    pub pending: Vec<PendingAsset>,
 }
 
 /// Response wrapper for paginated search results.
@@ -245,7 +261,8 @@ impl KeyFailures {
 /// Assets one key listed, with their owners.
 struct KeyListing {
     assets: Vec<(Uuid, Option<Uuid>)>,
-    skipped: usize,
+    /// Assets without a generated thumbnail yet.
+    pending: Vec<PendingAsset>,
 }
 
 /// Immich's "not found" answers: a plain 404, or the 400 its access checks return for an asset
@@ -299,20 +316,44 @@ impl std::fmt::Debug for ApiProvider {
 impl ApiProvider {
     const PAGE_SIZE: usize = 1000;
 
+    /// Default timeout for every Immich request (`--immich-timeout`).
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(1);
+
+    /// Creates a new Immich API provider with [`Self::DEFAULT_TIMEOUT`].
+    ///
+    /// # Errors
+    /// Same as [`Self::with_timeout`].
+    pub fn new(base_url_str: &str, api_keys: &[String]) -> Result<Self, AnalysisError> {
+        Self::with_timeout(base_url_str, api_keys, Self::DEFAULT_TIMEOUT)
+    }
+
     /// Creates a new Immich API provider.
     ///
     /// # Arguments
-    /// * `base_url` - Base URL of the Immich server
+    /// * `base_url` - Base URL of the Immich server. A path prefix (`https://host/immich`) is
+    ///   kept: endpoints are resolved below it.
     /// * `api_keys` - List of API keys for authentication (created in Immich web UI)
+    /// * `timeout` - Timeout for each Immich request, including the thumbnail download
     ///
     /// # Errors
     /// Returns [`AnalysisError::InvalidConfig`] when `base_url_str` is not a valid URL or `api_keys` is empty,
     /// [`AnalysisError::InvalidApiKey`] when a key contains characters that are invalid in an HTTP header,
     /// and [`AnalysisError::HttpClientError`] when the HTTP client cannot be built.
-    pub fn new(base_url_str: &str, api_keys: &[String]) -> Result<Self, AnalysisError> {
-        let base_url = Url::parse(base_url_str).map_err(|err| AnalysisError::InvalidConfig {
-            error: format_error_chain(&err),
-        })?;
+    pub fn with_timeout(
+        base_url_str: &str,
+        api_keys: &[String],
+        timeout: Duration,
+    ) -> Result<Self, AnalysisError> {
+        let mut base_url =
+            Url::parse(base_url_str).map_err(|err| AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            })?;
+        // `Url::join` replaces the last path segment unless the base ends with `/`, which
+        // would turn `https://host/immich` + `api/...` into `https://host/api/...`.
+        if !base_url.path().ends_with('/') {
+            let with_slash = format!("{}/", base_url.path());
+            base_url.set_path(&with_slash);
+        }
 
         let clients: Vec<Client> = api_keys
             .iter()
@@ -324,7 +365,7 @@ impl ApiProvider {
 
                 Client::builder()
                     .default_headers(headers)
-                    .timeout(Duration::from_secs(30))
+                    .timeout(timeout)
                     .build()
                     .map_err(|err| AnalysisError::HttpClientError {
                         asset_id: None,
@@ -543,10 +584,10 @@ impl ApiProvider {
         Err(failures)
     }
 
-    /// Builds `{base_url}{path}`.
+    /// Builds `{base_url}{path}`, keeping any path prefix of the base URL.
     fn endpoint(&self, path: &str) -> Result<Url, AnalysisError> {
         self.base_url
-            .join(path)
+            .join(path.trim_start_matches('/'))
             .map_err(|err| AnalysisError::InvalidConfig {
                 error: format_error_chain(&err),
             })
@@ -696,13 +737,20 @@ impl ApiProvider {
 
         let mut listing = AssetListing::default();
         let mut seen: HashSet<Uuid> = HashSet::new();
-        let mut skipped = 0_usize;
+        let mut pending: Vec<PendingAsset> = Vec::new();
+        let mut pending_seen: HashSet<Uuid> = HashSet::new();
         let mut last_error = None;
 
         for (key, client) in self.clients.iter().enumerate() {
             match Self::list_assets_for_key(client, &search_url, since).await {
                 Ok(key_listing) => {
-                    skipped = skipped.saturating_add(key_listing.skipped);
+                    pending.extend(
+                        key_listing
+                            .pending
+                            .iter()
+                            .copied()
+                            .filter(|asset| pending_seen.insert(asset.id)),
+                    );
                     let total = key_listing.assets.len();
                     let new = self.record_listing(
                         key,
@@ -746,9 +794,21 @@ impl ApiProvider {
             return Err(err);
         }
 
-        if skipped > 0 {
-            info!("Skipped {skipped} asset(s) without a generated thumbnail");
+        // An asset another key listed with a thumbnail is ready, not pending.
+        pending.retain(|asset| !seen.contains(&asset.id));
+        if !pending.is_empty() {
+            let message = format!(
+                "Skipped {} asset(s) without a generated thumbnail yet",
+                pending.len()
+            );
+            // Monitor mode re-checks these on every poll: keep its repeats at debug.
+            if since.is_none() {
+                info!("{message}");
+            } else {
+                debug!("{message}");
+            }
         }
+        listing.pending = pending;
 
         Ok(listing)
     }
@@ -761,7 +821,7 @@ impl ApiProvider {
     ) -> Result<KeyListing, AnalysisError> {
         let mut listing = KeyListing {
             assets: Vec::new(),
-            skipped: 0,
+            pending: Vec::new(),
         };
         let mut page: usize = 1;
         loop {
@@ -812,16 +872,23 @@ impl ApiProvider {
             }
 
             for item in search_result.assets.items {
-                if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
-                    listing.skipped = listing.skipped.saturating_add(1);
-                    debug!("Skipping asset {} without a generated thumbnail", item.id);
-                    continue;
-                }
                 let Ok(asset_id) = Uuid::parse_str(&item.id) else {
                     // One malformed ID must not hide the rest of the library.
                     warn!("Skipping asset with malformed ID {:?}", item.id);
                     continue;
                 };
+                if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
+                    debug!("Skipping asset {asset_id} without a generated thumbnail yet");
+                    listing.pending.push(PendingAsset {
+                        id: asset_id,
+                        created_at: item
+                            .created_at
+                            .as_deref()
+                            .and_then(|created| DateTime::parse_from_rfc3339(created).ok())
+                            .map(|created| created.with_timezone(&Utc)),
+                    });
+                    continue;
+                }
                 let owner = item
                     .owner_id
                     .as_deref()

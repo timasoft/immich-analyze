@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{body_json, method, path},
 };
 
 const ASSET: Uuid = Uuid::from_u128(0x5001);
@@ -182,4 +182,31 @@ async fn a_failed_download_is_reported_and_counted() {
 
     assert!(matches!(result, Err(AnalysisError::HttpError { .. })));
     assert_eq!(done, 1);
+}
+
+/// `missing-ai` picks assets with human-only descriptions; their text must survive the update
+/// even without `--preserve-human`.
+#[tokio::test]
+async fn missing_ai_keeps_human_text_without_preserve_human() {
+    let server = immich_with_asset(Some("Grandma's 80th birthday"), 1).await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"message": {"content": "a cake"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/assets/{ASSET}")))
+        .and(body_json(json!({
+            "description": "Grandma's 80th birthday\n\n[AI]\na cake\n[/AI]"
+        })))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (result, _) = run_batch(&server, &["-O", "missing-ai"]).await;
+
+    assert_eq!(result.expect("analysis succeeds").description, "a cake");
 }

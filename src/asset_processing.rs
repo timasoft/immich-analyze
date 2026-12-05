@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
 use log::info;
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 /// Runs one batch asset: checks the overwrite policy first and downloads the thumbnail only
@@ -81,7 +81,7 @@ async fn process_asset(
     let final_description = build_final_description(
         &analysis,
         ctx.immich_api_provider,
-        ctx.preserve_human,
+        ctx.keeps_human_text(),
         existing_description,
         ctx.disable_ai_wrapper,
     )
@@ -101,6 +101,7 @@ async fn process_asset(
     Ok(analysis)
 }
 
+/// Processes `assets` with at most `args.max_concurrent` in flight.
 pub async fn process_assets_concurrently(
     assets: Vec<AssetRef>,
     immich_api_provider: &ApiProvider,
@@ -108,7 +109,31 @@ pub async fn process_assets_concurrently(
     progress: Arc<Mutex<Indicator>>,
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
+    process_assets_concurrently_with_slots(
+        assets,
+        immich_api_provider,
+        args,
+        progress,
+        host_manager,
+        None,
+    )
+    .await
+}
+
+/// Like [`process_assets_concurrently`], but every asset first waits for a permit from `slots`.
+///
+/// Combined mode shares one semaphore between the batch pass and the monitor, so both
+/// together stay within `--max-concurrent`.
+pub async fn process_assets_concurrently_with_slots(
+    assets: Vec<AssetRef>,
+    immich_api_provider: &ApiProvider,
+    args: &crate::args::Args,
+    progress: Arc<Mutex<Indicator>>,
+    host_manager: Arc<HostManager>,
+    slots: Option<Arc<Semaphore>>,
+) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
+        let asset_slots = slots.clone();
         let prompt = args.prompt.clone();
         let progress_clone = Arc::clone(&progress);
         let overwrite_policy = args.effective_overwrite_policy();
@@ -116,6 +141,11 @@ pub async fn process_assets_concurrently(
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
+            // A closed semaphore (never happens) just means no shared limit.
+            let _permit = match asset_slots {
+                Some(shared) => shared.acquire_owned().await.ok(),
+                None => None,
+            };
             mark_activity();
             let ctx = ProcessingContext::new(
                 immich_api_provider,

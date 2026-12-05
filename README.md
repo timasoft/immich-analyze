@@ -23,11 +23,24 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Logs name each key's user (`key #1 (Eric)`) when the key has the optional `user.read` permission.
 - With several keys, every per-asset log line starts with the owner (`Skipped: [Eric] 944b...`), and the end-of-batch statistics add one line per key.
 
+**Description handling**
+- `--overwrite-policy missing-ai` keeps human-written descriptions and appends the `[AI]` block. Before, without `--preserve-human`, it replaced them. See [Overwrite policies and human-written text](#overwrite-policies-and-human-written-text).
+- `--preserve-human` no longer drops `$` amounts from the AI text (`costs $20` became `costs `) and no longer leaves extra blank lines around the replaced block.
+- `--enrich-prompt` passes only the human-written part of an existing description to the model. Before, re-analysis fed the model its own previous answer (and blocked markers), so it tended to repeat it.
+
 **Reliability**
 - Immich connection failures are reported as such instead of as AI host failures.
+- Monitor mode no longer misses new uploads whose thumbnail Immich generates late (for example during a large phone backup). They are picked up once the thumbnail exists, for up to 6 hours.
+- Combined mode lists the library once and tells the monitor about it, so no photo is analyzed twice at startup, and batch and monitor together stay within `--max-concurrent`.
+- `podman stop` / `docker stop` / Ctrl+C stop every mode immediately. Before, combined mode waited for the whole batch pass, and in a container SIGTERM was often ignored until the stop timeout killed it.
+- The health check allows one full AI request (`--timeout` + 60 s) before reporting unhealthy, and retry waits count as activity, so slow models no longer look hung in batch mode.
+- New `IMMICH_ANALYZE_IMMICH_TIMEOUT` (default 60 s, was a fixed 30 s) for Immich requests such as `fullsize` thumbnail downloads.
+- An Immich URL with a path prefix (`https://example.com/immich`) keeps the prefix.
+- Ages in enriched prompts work for people born on February 29.
 - Monitor and combined modes retry transient failures with exponential backoff (`IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS`, default 5).
 - Monitor mode honors the concurrency limit, so a slow AI backend no longer builds an unbounded queue.
 - The monitor's first poll no longer lists the whole library a second time at startup.
+- Monitor mode checks whether an asset needs analysis before downloading its thumbnail, like batch mode.
 - The overwrite check reads each asset once instead of three times.
 
 **Logging and progress**
@@ -63,7 +76,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Per-host circuit breakers: failing hosts are paused instead of hammered, HTTP 429 `Retry-After` is honored, and only one probe request goes out when a host comes back
 - Podman and Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
-- Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
+- Selective description updates: `--overwrite-policy missing-ai` adds an `[AI]` block to assets that don't have one, keeping human-written text; `--overwrite-policy all --preserve-human` refreshes existing `[AI]` blocks without touching human text (see [Overwrite policies and human-written text](#overwrite-policies-and-human-written-text))
 - Timestamped logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
@@ -144,7 +157,9 @@ podman build --format docker -t localhost/immich-analyze:latest .
    journalctl --user -u immich-analyze.service -f
    ```
 
-The health check reports unhealthy after 120 seconds without activity. In `batch` mode with a slow model this can happen while an image is still being analyzed.
+The health check reports unhealthy when the process shows no activity for `IMMICH_ANALYZE_TIMEOUT` + 60 seconds (at least 120). Starting or finishing an AI request, waiting between retries, waiting for a paused host and every monitor poll all count as activity, so a slow model does not look hung.
+
+`systemctl --user stop` (and `podman stop`) stops the container right away in every mode. An analysis in progress is abandoned; descriptions are written in a single request, so none is left half-written.
 
 ### Docker Compose
 
@@ -239,7 +254,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 
 | Variable | Description | Default | Required For |
 |----------|-------------|---------|-------------|
-| `IMMICH_API_URL` | Immich API base URL | - | Required |
+| `IMMICH_API_URL` | Immich base URL, e.g. `http://immich-server:2283` (a path prefix such as `https://example.com/immich` is kept) | - | Required |
 | `IMMICH_API_KEY` | Immich API authentication key(s) (comma-separated for multi-user setups) | - | Required |
 
 #### AI Service Configuration
@@ -261,17 +276,18 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `IMMICH_ANALYZE_MODE` | Operating mode: `monitor`, `combined`, or `batch` | `combined` |
-| `IMMICH_ANALYZE_OVERWRITE_EXISTING` | If true, overwrite existing descriptions (alias for `--overwrite-policy all`) | `false` |
-| `IMMICH_ANALYZE_OVERWRITE_POLICY` | Overwrite policy: `none` (skip any with description), `all` (process everything), `missing-ai` (process only if no `[AI]...[/AI]` block). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING` | `none` |
-| `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, preserve human text outside `[AI]...[/AI]` blocks by only replacing the AI block. Incompatible with `--disable-ai-wrapper` | `false` |
+| `IMMICH_ANALYZE_OVERWRITE_EXISTING` | If true, analyze every asset (alias for `IMMICH_ANALYZE_OVERWRITE_POLICY=all`). Existing descriptions are replaced unless `IMMICH_ANALYZE_PRESERVE_HUMAN=true` | `false` |
+| `IMMICH_ANALYZE_OVERWRITE_POLICY` | Which assets to analyze: `none` (only assets without any description), `all` (every asset), `missing-ai` (assets without an `[AI]...[/AI]` block; human text is always kept). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING`. See [Overwrite policies and human-written text](#overwrite-policies-and-human-written-text) | `none` |
+| `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, keep human-written text: replace only the `[AI]...[/AI]` block, or append one when there is none. Only changes anything with policy `all` (`missing-ai` always keeps human text; `none` never touches described assets). Incompatible with `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | `false` |
 | `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `thumbnail` (lower resolution, faster), `preview` (higher resolution, slower) or `fullsize` (highest resolution, slowest) | `thumbnail` |
 | `IMMICH_ANALYZE_MAX_IMAGE_SIZE` | Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). `0` disables downscaling | `0` |
 | `IMMICH_ANALYZE_MAX_CONCURRENT` | Max concurrent AI requests | `4` |
 | `IMMICH_ANALYZE_UNAVAILABLE_DURATION` | Circuit breaker cooldown in seconds after a host first trips; doubles on each further trip | `60` |
 | `IMMICH_ANALYZE_BREAKER_FAILURE_THRESHOLD` | Consecutive failures (5xx, timeout, connection error) that open a host's circuit breaker. HTTP 429 never counts | `3` |
 | `IMMICH_ANALYZE_BREAKER_MAX_COOLDOWN` | Upper limit in seconds for breaker cooldowns, 429 pauses, `Retry-After` values and retry backoff | `600` |
-| `IMMICH_ANALYZE_TIMEOUT` | AI request timeout in seconds | `300` |
-| `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | If true, disable `[AI]...[/AI]` wrapper, storing description as plain text. Incompatible with `--preserve-human`. When combined with `missing-ai` overwrite policy, every asset will be re-analyzed (no `[AI]` tag to detect) | `false` |
+| `IMMICH_ANALYZE_TIMEOUT` | AI request timeout in seconds (one analysis, including time queued in the model server). The health check allows this plus 60 s without activity | `300` |
+| `IMMICH_ANALYZE_IMMICH_TIMEOUT` | Timeout in seconds for each Immich API request, including the thumbnail download. Raise it for `fullsize` over a slow connection | `60` |
+| `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | If true, store the AI text without the `[AI]...[/AI]` wrapper. The whole description is replaced, human text included, and later runs cannot tell AI text from human text. Incompatible with `IMMICH_ANALYZE_PRESERVE_HUMAN`; with policy `missing-ai` every asset is re-analyzed on every run | `false` |
 | `IMMICH_ANALYZE_NO_FINAL_OUTPUT` | If true, disable final output with analysis results and statistics after batch processing | `false` |
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Initial delay between retry cycles in seconds; doubles each cycle (with jitter) up to the max cooldown. Also the first pause after a 429 without `Retry-After` | `5` |
@@ -290,75 +306,173 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 ### Command Line Arguments
 
 ```txt
+AI-powered image description generator for Immich photo management system
+
 Usage: immich-analyze [OPTIONS]
 
 Options:
   -m, --monitor
           Enable API monitoring mode
+
   -c, --combined
           Enable combined mode: process existing images then monitor for new ones
+
   -o, --overwrite-existing
-          Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
+          Analyze every asset, even those that already have a description (same as --overwrite-policy all). Existing descriptions are replaced unless --preserve-human is set
+
   -O, --overwrite-policy <OVERWRITE_POLICY>
-          Overwrite policy [default: none]: none (skip any with description), all (process everything), missing-ai (process only if no [AI]...[/AI] block). Takes precedence over --overwrite-existing [possible values: none, all, missing-ai]
+          Which assets to analyze [default: none]: none (only assets without any description), all (every asset; replaces the description, or only its `[AI]` block with --preserve-human), missing-ai (assets without an `[AI]...[/AI]` block; human-written text is always kept and the `[AI]` block appended). Takes precedence over --overwrite-existing
+
+          Possible values:
+          - none:       Only analyze assets without any description
+          - all:        Analyze every asset; the description is replaced (only its `[AI]` block with --preserve-human)
+          - missing-ai: Analyze assets without an `[AI]...[/AI]` block (empty or human-only descriptions); human text is kept and the `[AI]` block appended
+
   -p, --preserve-human
-          When overwriting or adding, preserve human-entered text by only replacing the [AI]...[/AI] block
+          Keep human-written text: replace only the `[AI]...[/AI]` block, or append one when there is none. Matters with --overwrite-policy all; missing-ai always keeps human text and none only analyzes assets without a description
+
       --immich-api-url <IMMICH_API_URL>
-          Immich API base URL (required) [env: IMMICH_API_URL=]
+          Immich API base URL (required)
+
+          [env: IMMICH_API_URL=]
+
       --immich-api-keys <IMMICH_API_KEYS>
-          Immich API authentication key(s) (required). Provide multiple keys comma-separated for multi-user setups [env: IMMICH_API_KEY]
+          Immich API authentication key(s) (required). Provide multiple keys comma-separated for multi-user setups
+
+          [env: IMMICH_API_KEY]
+
       --api-poll-interval <API_POLL_INTERVAL>
-          API poll interval in seconds [default: 10]
+          API poll interval in seconds
+
+          [default: 10]
+
       --monitor-retry-attempts <MONITOR_RETRY_ATTEMPTS>
-          Monitor mode: how many times to retry an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff. 0 disables retries [env: IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS=] [default: 5]
+          Monitor mode: how many times to retry an asset that failed with a transient error (Immich or AI host unreachable, 5xx, timeout), with exponential backoff. 0 disables retries
+
+          [env: IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS=]
+          [default: 5]
+
       --thumbnail-size <THUMBNAIL_SIZE>
-          Which Immich thumbnail rendition to analyze: thumbnail (lower resolution, faster; the default), preview (higher resolution, slower analysis) or fullsize (highest resolution, slowest) [default: thumbnail] [possible values: preview, thumbnail, fullsize]
+          Which Immich thumbnail rendition to analyze: thumbnail (lower resolution, faster; the default), preview (higher resolution, slower analysis) or fullsize (highest resolution, slowest)
+
+          Possible values:
+          - preview:   Preview rendition (higher resolution, slower analysis)
+          - thumbnail: Thumbnail rendition (lower resolution, faster analysis; the default)
+          - fullsize:  Fullsize rendition (highest resolution, slowest analysis)
+
+          [default: thumbnail]
+
       --max-image-size <MAX_IMAGE_SIZE>
-          Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). 0 disables downscaling [default: 0]
+          Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). 0 disables downscaling
+
+          [default: 0]
+
       --model-name <MODEL_NAME>
-          Model name for image analysis [default: qwen3-vl:4b-thinking-q4_K_M]
+          Model name for image analysis
+
+          [default: qwen3-vl:4b-thinking-q4_K_M]
+
       --interface <INTERFACE>
-          AI service interface type [default: ollama] [possible values: ollama, llamacpp, openrouter]
+          AI service interface type
+
+          [default: ollama]
+          [possible values: ollama, llamacpp, openrouter]
+
       --hosts <HOSTS>
-          Host URLs (Ollama, llama.cpp server, or OpenRouter) [default: http://localhost:11434]
+          Host URLs (Ollama, llama.cpp server, or OpenRouter)
+
+          [default: http://localhost:11434]
+
       --api-key <API_KEY>
-          API key for authentication (llama.cpp server or OpenRouter) [env: IMMICH_ANALYZE_API_KEY]
+          API key for authentication (llama.cpp server or OpenRouter)
+
+          [env: IMMICH_ANALYZE_API_KEY]
+
       --no-preflight-model-check
           Disable the startup model existence check against the configured AI hosts
+
       --max-concurrent <MAX_CONCURRENT>
-          Maximum number of concurrent requests [default: 4]
+          Maximum number of concurrent requests
+
+          [default: 4]
+
       --unavailable-duration <UNAVAILABLE_DURATION>
-          Circuit breaker cooldown in seconds after a host first trips; doubles on each further trip up to --breaker-max-cooldown [default: 60]
+          Circuit breaker cooldown in seconds after a host first trips; doubles on each further trip up to --breaker-max-cooldown
+
+          [default: 60]
+
       --breaker-failure-threshold <BREAKER_FAILURE_THRESHOLD>
-          Consecutive failures (5xx, timeout, connection error) that open a host's circuit breaker. HTTP 429 never counts: it only pauses the host for Retry-After [default: 3]
+          Consecutive failures (5xx, timeout, connection error) that open a host's circuit breaker. HTTP 429 never counts: it only pauses the host for Retry-After
+
+          [default: 3]
+
       --breaker-max-cooldown <BREAKER_MAX_COOLDOWN>
-          Upper limit in seconds for circuit breaker cooldowns, 429 pauses, Retry-After values and the backoff between retry cycles [default: 600]
+          Upper limit in seconds for circuit breaker cooldowns, 429 pauses, Retry-After values and the backoff between retry cycles
+
+          [default: 600]
+
       --timeout <TIMEOUT>
-          HTTP request timeout in seconds [default: 300]
+          AI request timeout in seconds (one analysis, including time queued in the model server). The health endpoint allows this plus 60 s without activity
+
+          [default: 300]
+
+      --immich-timeout <IMMICH_TIMEOUT>
+          Timeout in seconds for each Immich API request, including the thumbnail download. Raise it for --thumbnail-size fullsize over a slow connection
+
+          [env: IMMICH_ANALYZE_IMMICH_TIMEOUT=]
+          [default: 60]
+
       --prompt <PROMPT>
-          Prompt for generating image description [default: "Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long."]
+          Prompt for generating image description
+
+          [default: "Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long."]
+
       --max-retries <MAX_RETRIES>
-          Maximum number of retry attempts (0 = infinite) [default: 0]
+          Maximum number of retry attempts (0 = infinite)
+
+          [default: 0]
+
       --retry-delay-seconds <RETRY_DELAY_SECONDS>
-          Initial delay between retry cycles in seconds; doubles on each cycle (with jitter) up to --breaker-max-cooldown. Also the first pause after a 429 without Retry-After [default: 5]
+          Initial delay between retry cycles in seconds; doubles on each cycle (with jitter) up to --breaker-max-cooldown. Also the first pause after a 429 without Retry-After
+
+          [default: 5]
+
       --enrich-prompt
           Enable prompt enrichment with asset metadata (date, location, camera info)
+
       --limit-tags <LIMIT_TAGS>
-          With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit [env: IMMICH_ANALYZE_LIMIT_TAGS=] [default: 300]
+          With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit
+
+          [env: IMMICH_ANALYZE_LIMIT_TAGS=]
+          [default: 300]
+
       --disable-ai-wrapper
-          Disable [AI]...[/AI] wrapper around AI-generated description
+          Store the AI text without the `[AI]...[/AI]` wrapper. The whole description is then replaced (human text included), and later runs cannot tell AI text from human text
+
       --no-final-output
           Disable final output with analysis results and statistics after batch processing
+
       --no-wait-for-immich
           Disable waiting for Immich to become available on startup
+
       --wait-timeout <WAIT_TIMEOUT>
-          Maximum time in seconds to wait for Immich to become available (0 = no limit) [default: 120]
+          Maximum time in seconds to wait for Immich to become available (0 = no limit)
+
+          [default: 120]
+
       --wait-retry-interval <WAIT_RETRY_INTERVAL>
-          Interval in seconds between retry attempts when waiting for Immich [default: 5]
+          Interval in seconds between retry attempts when waiting for Immich
+
+          [default: 5]
+
       --health-port <HEALTH_PORT>
-          Port for health check HTTP server (0 to disable) [default: 3000]
+          Port for health check HTTP server (0 to disable)
+
+          [default: 3000]
+
   -h, --help
-          Print help (see more with '--help')
+          Print help (see a summary with '-h')
+
   -V, --version
           Print version
 ```
@@ -463,6 +577,41 @@ immich-analyze \
   --no-final-output
 ```
 
+### Overwrite policies and human-written text
+
+Descriptions written by immich-analyze are wrapped in `[AI]...[/AI]` markers, so later runs can tell them apart from text a person typed in Immich. The overwrite policy decides **which assets are analyzed**; `--preserve-human` decides **what happens to human text** when an asset with a description is analyzed again.
+
+| Existing description | `none` (default) | `missing-ai` | `all` | `all` + `--preserve-human` |
+|---|---|---|---|---|
+| *(empty)* | analyzed | analyzed | analyzed | analyzed |
+| Human-only text | skipped | analyzed, human text **kept**, `[AI]` block appended | analyzed, human text **replaced** | analyzed, human text **kept**, `[AI]` block appended |
+| Contains an `[AI]` block | skipped | skipped | analyzed, whole description **replaced** | analyzed, only the `[AI]` block **replaced** |
+| Blocked marker (provider rejection) | skipped | skipped | re-analyzed | re-analyzed |
+
+Example with `missing-ai` (or `all --preserve-human`), human text `Grandma's 80th birthday`:
+
+```text
+Grandma's 80th birthday
+
+[AI]
+A woman blowing out candles on a cake ...
+[/AI]
+```
+
+Running `all --preserve-human` again later replaces only the `[AI]` block; text before and after it stays.
+
+Common setups:
+- **Describe everything once, never touch anything with a description:** `none` (default).
+- **Also describe photos that only have a human caption, keeping the caption:** `missing-ai`. `--preserve-human` is not needed.
+- **Regenerate all AI descriptions (new model or prompt), keeping captions:** `all` with `--preserve-human`.
+- **Regenerate and overwrite everything:** `all`.
+
+`--preserve-human` with policy `none` has no effect (a warning says so at startup): `none` only analyzes assets without any description.
+
+`--disable-ai-wrapper` stores plain text without markers. Every analyzed asset's whole description is replaced, and later runs cannot tell AI text from human text, so it cannot be combined with `--preserve-human`. With `missing-ai` it re-analyzes every asset on every run.
+
+With `--enrich-prompt`, the model sees only the human-written part of an existing description as context, never a previous `[AI]` block.
+
 ### Tag limiting
 
 Assets with very many tags can make an enriched prompt so long that the AI backend truncates it. With `IMMICH_ANALYZE_ENRICH_PROMPT=true`, the `Tags:` line is therefore limited (`IMMICH_ANALYZE_LIMIT_TAGS` / `--limit-tags`, default `300`):
@@ -524,7 +673,9 @@ The application integrates with your Immich instance by analyzing Immich thumbna
 
 - **Batch Mode**: Process all existing images in your library
 - **Monitor Mode**: Automatically process new images as they're added to Immich
-- **Combined Mode**: Process existing images in background while simultaneously monitoring for new additions
+- **Combined Mode**: List the library once, process it in the background, and watch for new uploads at the same time. The monitor skips everything the batch pass listed, and both share the `--max-concurrent` limit
+
+Monitor mode only analyzes an asset once Immich has generated its thumbnail. Immich does that in a job queue after the upload, which can take a while during a large backup. New uploads without a thumbnail are remembered and analyzed as soon as it exists; one still missing after 6 hours (for example because its thumbnail job failed) is given up with a warning and picked up by the next batch or combined run once the thumbnail is there.
 
 ### Immich API
 - Uses Immich REST API for all data operations
@@ -538,7 +689,7 @@ The API key used must have the following permissions enabled in the Immich admin
 
 | Endpoint                     | Method | Permission                                      | Purpose                                     |
 |------------------------------|--------|-------------------------------------------------|---------------------------------------------|
-| `/api/search/metadata`       | POST   | `asset.read`                                    | List/search assets for batch processing     |
+| `/api/search/metadata`       | POST   | `asset.read`                                    | List/search assets (batch pass and monitor polls) |
 | `/api/assets/{id}/thumbnail` | GET    | `asset.view` (+ `asset.download` on `fullsize`) | Download thumbnail images for AI analysis   |
 | `/api/assets/{id}`           | PUT    | `asset.update`                                  | Write generated descriptions back to assets |
 | `/api/assets/{id}`           | GET    | `asset.read`                                    | Check asset existence and read metadata     |
@@ -584,8 +735,8 @@ INFO  Circuit breaker for http://litellm:4000 is half-open, sending one probe re
 INFO  Circuit breaker for http://litellm:4000 closed, host is healthy again
 ```
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF metadata, location, camera info, recognized people with ages, tags, resolution, MIME type) via the Immich API for more detailed descriptions
-- Selective description preservation: when using `--preserve-human`, only the `[AI]...[/AI]` block in the description is replaced, preserving any human-written text outside this block. If no `[AI]...[/AI]` block exists, the AI-generated block is appended to the existing description
-- Overwrite policies: use `--overwrite-policy all` to process everything, `--overwrite-policy none` to skip existing (default), or `--overwrite-policy missing-ai` to skip only assets with an existing `[AI]...[/AI]` block (processes human-only and empty descriptions)
+- Human-written text: kept by `--overwrite-policy missing-ai` and by `--preserve-human`, which replace only the `[AI]...[/AI]` block or append one; see [Overwrite policies and human-written text](#overwrite-policies-and-human-written-text)
+- Overwrite policies: `none` (default) analyzes only assets without a description, `missing-ai` those without an `[AI]` block, `all` every asset
 - Structured, timestamped logging via `env_logger` for easier debugging and monitoring
 
 ## Troubleshooting

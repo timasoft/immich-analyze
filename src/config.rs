@@ -77,6 +77,18 @@ impl<'a> ProcessingContext<'a> {
         }
     }
 
+    /// Whether human-written text in an existing description survives the update.
+    ///
+    /// True with `--preserve-human`, and always with the `missing-ai` policy: that policy only
+    /// picks assets whose description has no `[AI]` block, i.e. human-only text, and must not
+    /// replace it. False with `--disable-ai-wrapper`, where the stored AI text has no markers and
+    /// could not be told apart from human text on the next run.
+    #[must_use]
+    pub fn keeps_human_text(&self) -> bool {
+        !self.disable_ai_wrapper
+            && (self.preserve_human || self.overwrite_policy == OverwritePolicy::MissingAi)
+    }
+
     /// Replaces the default tag limit, see [`crate::prompt_enricher::PromptContext::selected_tags`].
     #[must_use]
     pub const fn with_tag_limit(mut self, tag_limit: usize) -> Self {

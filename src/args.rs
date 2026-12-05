@@ -34,12 +34,13 @@ impl std::fmt::Display for ThumbnailSize {
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverwritePolicy {
-    /// Skip any asset that already has a description
+    /// Only analyze assets without any description
     #[default]
     None,
-    /// Process all assets regardless of existing descriptions
+    /// Analyze every asset; the description is replaced (only its `[AI]` block with --preserve-human)
     All,
-    /// Skip only if description contains `[AI]...[/AI]` block; process human-only and empty descriptions
+    /// Analyze assets without an `[AI]...[/AI]` block (empty or human-only descriptions); human
+    /// text is kept and the `[AI]` block appended
     MissingAi,
 }
 
@@ -53,17 +54,21 @@ pub struct Args {
     /// Enable combined mode: process existing images then monitor for new ones
     #[arg(short, long)]
     pub combined: bool,
-    /// Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
+    /// Analyze every asset, even those that already have a description (same as
+    /// --overwrite-policy all). Existing descriptions are replaced unless --preserve-human is set
     #[arg(short, long)]
     pub overwrite_existing: bool,
-    /// Overwrite policy [default: none]:
-    /// none (skip any with description),
-    /// all (process everything),
-    /// missing-ai (process only if no `[AI]...[/AI]` block).
+    /// Which assets to analyze [default: none]:
+    /// none (only assets without any description),
+    /// all (every asset; replaces the description, or only its `[AI]` block with --preserve-human),
+    /// missing-ai (assets without an `[AI]...[/AI]` block; human-written text is always kept and
+    /// the `[AI]` block appended).
     /// Takes precedence over --overwrite-existing.
     #[arg(short = 'O', long, value_enum)]
     pub overwrite_policy: Option<OverwritePolicy>,
-    /// When overwriting or adding, preserve human-entered text by only replacing the `[AI]...[/AI]` block
+    /// Keep human-written text: replace only the `[AI]...[/AI]` block, or append one when there
+    /// is none. Matters with --overwrite-policy all; missing-ai always keeps human text and none
+    /// only analyzes assets without a description
     #[arg(short, long, conflicts_with = "disable_ai_wrapper")]
     pub preserve_human: bool,
     /// Immich API base URL (required)
@@ -135,9 +140,14 @@ pub struct Args {
     /// and the backoff between retry cycles
     #[arg(long, default_value_t = 600)]
     pub breaker_max_cooldown: u64,
-    /// HTTP request timeout in seconds
+    /// AI request timeout in seconds (one analysis, including time queued in the model server).
+    /// The health endpoint allows this plus 60 s without activity
     #[arg(long, default_value_t = 300)]
     pub timeout: u64,
+    /// Timeout in seconds for each Immich API request, including the thumbnail download.
+    /// Raise it for --thumbnail-size fullsize over a slow connection
+    #[arg(long, env = "IMMICH_ANALYZE_IMMICH_TIMEOUT", default_value_t = 60)]
+    pub immich_timeout: u64,
     /// Prompt for generating image description
     #[arg(
         long,
@@ -163,7 +173,8 @@ pub struct Args {
     /// entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit
     #[arg(long, env = "IMMICH_ANALYZE_LIMIT_TAGS", default_value_t = DEFAULT_TAG_LIMIT)]
     pub limit_tags: usize,
-    /// Disable `[AI]...[/AI]` wrapper around AI-generated description
+    /// Store the AI text without the `[AI]...[/AI]` wrapper. The whole description is then
+    /// replaced (human text included), and later runs cannot tell AI text from human text
     #[arg(long, default_value_t = false, conflicts_with = "preserve_human")]
     pub disable_ai_wrapper: bool,
     /// Disable final output with analysis results and statistics after batch processing

@@ -1,37 +1,42 @@
 use crate::{
+    args::ThumbnailSize,
     config::{MonitorConfig, ProcessingContext},
     error::AnalysisError,
     health::mark_activity,
     host_manager::{HostManager, ImageAnalysisResult},
-    immich_api::ApiProvider,
+    immich_api::{ApiProvider, PendingAsset},
     prompt_enricher::enrich_prompt_if_needed,
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
 };
-use bytes::Bytes;
-use log::{error, info, warn};
+use chrono::{DateTime, TimeDelta, Utc};
+use log::{debug, error, info, warn};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
-    signal::unix::{SignalKind, signal},
-    sync::{Semaphore, mpsc as tokio_mpsc},
+    sync::Semaphore,
     time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
 
-/// Process a downloaded thumbnail and write the AI description back to the asset.
+/// Checks the overwrite policy, then downloads the thumbnail and writes the AI description back
+/// to the asset.
+///
+/// The thumbnail is only downloaded once the policy says the asset will be analyzed, so skipped
+/// assets cost a single metadata request (same order as batch mode).
 ///
 /// # Errors
 /// Returns [`AnalysisError::PermanentlyRejected`] when the provider permanently refused the image,
-/// and propagates any failure of the overwrite-policy check, the analysis, or the description update.
+/// and propagates any failure of the overwrite-policy check, the thumbnail download, the
+/// analysis, or the description update.
 pub async fn process_new_asset(
     ctx: &ProcessingContext<'_>,
-    image_data: Bytes,
     asset_id: Uuid,
+    thumbnail_size: ThumbnailSize,
 ) -> Result<(), AnalysisError> {
     let label = ctx.immich_api_provider.asset_label(&asset_id);
     info!(
@@ -39,35 +44,36 @@ pub async fn process_new_asset(
         rust_i18n::t!("monitor.asset_detected", asset_id = label)
     );
 
-    let existing_description = match check_overwrite_policy(
-        ctx.immich_api_provider,
-        &asset_id,
-        ctx.overwrite_policy,
-    )
-    .await
-    {
-        Ok(OverwriteDecision::Skip) => {
-            info!(
-                "{}",
-                rust_i18n::t!("monitor.asset_already_described", asset_id = label)
-            );
-            return Ok(());
-        }
-        Ok(OverwriteDecision::SkipBlocked { reason }) => {
-            warn!(
-                "{}",
-                rust_i18n::t!(
-                    "error.permanently_rejected",
-                    asset_id = label,
-                    reason = reason
-                )
-            );
-            return Ok(());
-        }
-        Ok(OverwriteDecision::AnalyzeFresh) => None,
-        Ok(OverwriteDecision::PreserveExisting(desc)) => Some(desc),
-        Err(err) => return Err(err),
-    };
+    let existing_description =
+        match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy)
+            .await?
+        {
+            OverwriteDecision::Skip => {
+                info!(
+                    "{}",
+                    rust_i18n::t!("monitor.asset_already_described", asset_id = label)
+                );
+                return Ok(());
+            }
+            OverwriteDecision::SkipBlocked { reason } => {
+                warn!(
+                    "{}",
+                    rust_i18n::t!(
+                        "error.permanently_rejected",
+                        asset_id = label,
+                        reason = reason
+                    )
+                );
+                return Ok(());
+            }
+            OverwriteDecision::AnalyzeFresh => None,
+            OverwriteDecision::PreserveExisting(desc) => Some(desc),
+        };
+
+    let image_data = ctx
+        .immich_api_provider
+        .get_thumbnail_bytes(&asset_id, thumbnail_size)
+        .await?;
 
     let final_prompt = enrich_prompt_if_needed(ctx, &asset_id)
         .await
@@ -102,7 +108,7 @@ pub async fn process_new_asset(
     let final_description = build_final_description(
         &analysis,
         ctx.immich_api_provider,
-        ctx.preserve_human,
+        ctx.keeps_human_text(),
         existing_description,
         ctx.disable_ai_wrapper,
     )
@@ -121,19 +127,15 @@ pub async fn process_new_asset(
                 reason = analysis.description
             )
         );
-    } else {
-        info!(
-            "{}",
-            rust_i18n::t!("monitor.description_updated", asset_id = label)
-        );
-    }
-
-    if rejected {
         Err(AnalysisError::PermanentlyRejected {
             asset_id,
             reason: analysis.description,
         })
     } else {
+        info!(
+            "{}",
+            rust_i18n::t!("monitor.description_updated", asset_id = label)
+        );
         Ok(())
     }
 }
@@ -143,77 +145,200 @@ const MAX_RETRY_DELAY: Duration = Duration::from_hours(1);
 
 /// How long monitor mode keeps re-listing a window while some API key's listing fails, before
 /// moving on anyway (so a permanently broken key cannot make every poll list the whole library).
-const MAX_LISTING_LAG: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+const MAX_LISTING_LAG: TimeDelta = TimeDelta::hours(1);
 
-/// Monitor for new assets by polling the Immich API until a stop signal arrives.
+/// How long monitor mode waits for Immich to generate the thumbnail of a new upload.
+///
+/// Long enough for a large backup to work through Immich's thumbnail queue;
+/// an asset whose thumbnail job failed is not waited for forever.
+pub const MAX_PENDING_THUMBNAIL_WAIT: TimeDelta = TimeDelta::hours(6);
+
+/// Where monitoring starts. [`StartState::default`] starts fresh: watch uploads from the
+/// first poll on, with a concurrency limit of its own.
+#[derive(Debug, Default)]
+pub struct StartState {
+    /// Assets handled elsewhere (combined mode's batch pass); the monitor never queues them.
+    pub known_assets: HashSet<Uuid>,
+    /// Upload time to watch from. `None` sets it on the first poll.
+    pub watermark: Option<DateTime<Utc>>,
+    /// Assets that had no thumbnail yet when the batch listing ran; the monitor picks them up
+    /// once Immich generates it (if uploaded within [`MAX_PENDING_THUMBNAIL_WAIT`]).
+    pub pending: Vec<PendingAsset>,
+    /// Concurrency limit shared with the batch pass. `None` creates one with
+    /// [`MonitorConfig::max_concurrent`] permits.
+    pub slots: Option<Arc<Semaphore>>,
+}
+
+/// Monitor for new assets by polling the Immich API. Runs until the task is dropped (the
+/// binary stops it on SIGTERM/SIGINT).
 ///
 /// Assets that fail with a retryable error ([`AnalysisError::is_retryable`]) are retried with
 /// exponential backoff (poll interval × 2ⁿ, capped at one hour), up to
 /// [`MonitorConfig::monitor_retry_attempts`] times.
 ///
-/// # Panics
-/// Panics if the SIGTERM or SIGINT handler cannot be installed.
+/// New uploads that Immich has not generated a thumbnail for yet are remembered and picked up
+/// once it exists, see [`MAX_PENDING_THUMBNAIL_WAIT`].
 pub async fn run(
     immich_api_provider: Arc<ApiProvider>,
     prompt: &str,
     config: &MonitorConfig,
     host_manager: Arc<HostManager>,
+    start: StartState,
 ) {
-    let (stop_tx, mut stop_rx) = tokio_mpsc::channel(1);
-    // Handle CTRL-C signal
-    tokio::spawn(async move {
-        let mut sigterm =
-            signal(SignalKind::terminate()).expect("Failed to set up SIGTERM handler");
-        let mut sigint = signal(SignalKind::interrupt()).expect("Failed to set up SIGINT handler");
-        tokio::select! {
-            _ = sigterm.recv() => {
-                info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGTERM"));
-            }
-            _ = sigint.recv() => {
-                info!("{}", rust_i18n::t!("monitor.stop_signal_received", signal = "SIGINT"));
-            }
-        }
-        let _: Result<(), tokio_mpsc::error::SendError<()>> = stop_tx.send(()).await;
-    });
-
     let bg_ctx = BackgroundCtx {
         immich_api_provider,
         prompt: prompt.to_owned(),
         host_manager,
         processing_assets: Arc::default(),
         retries: Arc::default(),
-        slots: Arc::new(Semaphore::new(config.max_concurrent)),
+        slots: start
+            .slots
+            .unwrap_or_else(|| Arc::new(Semaphore::new(config.max_concurrent))),
     };
 
     info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
     info!("{}", rust_i18n::t!("monitor.stop_instructions"));
 
-    let mut known_assets: HashSet<Uuid> = HashSet::new();
+    let mut state = PollState::new(start.known_assets, start.watermark);
+    state.seed_pending(&start.pending, Utc::now());
     let mut poll_interval =
         tokio::time::interval(Duration::from_secs(u64::from(config.api_poll_interval)));
     poll_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-    let mut is_first_poll = true;
-    let mut last_poll_time: Option<chrono::DateTime<chrono::Utc>> = None;
-
     loop {
-        tokio::select! {
-            Some(()) = stop_rx.recv() => {
-                info!("{}", rust_i18n::t!("monitor.stopping_monitoring"));
-                return;
+        poll_interval.tick().await;
+        mark_activity();
+        handle_api_poll(&mut state, config, &bg_ctx).await;
+        spawn_due_retries(config, &bg_ctx);
+    }
+}
+
+/// An upload still waiting for its thumbnail.
+#[derive(Debug, Clone, Copy)]
+struct PendingThumbnail {
+    /// Listing cutoff that still includes the asset: its upload time when known, otherwise
+    /// the start of the window it was first listed in.
+    since: DateTime<Utc>,
+    /// When the monitor first saw it, for [`MAX_PENDING_THUMBNAIL_WAIT`].
+    first_seen: DateTime<Utc>,
+}
+
+/// What the poll loop remembers between polls.
+#[derive(Debug, Default)]
+struct PollState {
+    /// Assets already queued (or handled by the batch pass); never queued again.
+    known_assets: HashSet<Uuid>,
+    /// `true` until the first poll has set [`Self::last_poll_time`].
+    is_first_poll: bool,
+    /// Start of the last poll whose listing was complete.
+    last_poll_time: Option<DateTime<Utc>>,
+    /// Uploads listed without a thumbnail. While any is waiting, every listing reaches back to
+    /// the oldest one's [`PendingThumbnail::since`], so it is seen once the thumbnail exists.
+    pending: HashMap<Uuid, PendingThumbnail>,
+}
+
+impl PollState {
+    fn new(known_assets: HashSet<Uuid>, watermark: Option<DateTime<Utc>>) -> Self {
+        Self {
+            known_assets,
+            is_first_poll: watermark.is_none(),
+            last_poll_time: watermark,
+            pending: HashMap::new(),
+        }
+    }
+
+    /// Adds assets the batch listing found without a thumbnail. Only those with a known
+    /// upload time inside [`MAX_PENDING_THUMBNAIL_WAIT`] are kept: anything older is an asset
+    /// whose thumbnail job failed, which batch mode skips as well.
+    fn seed_pending(&mut self, pending: &[PendingAsset], now: DateTime<Utc>) {
+        for asset in pending {
+            let Some(created_at) = asset.created_at else {
+                continue;
+            };
+            if now.signed_duration_since(created_at) < MAX_PENDING_THUMBNAIL_WAIT
+                && !self.known_assets.contains(&asset.id)
+            {
+                self.pending.insert(
+                    asset.id,
+                    PendingThumbnail {
+                        since: created_at,
+                        first_seen: now,
+                    },
+                );
             }
-            _ = poll_interval.tick() => {
-                mark_activity();
-                handle_api_poll(
-                    &mut known_assets,
-                    &mut is_first_poll,
-                    &mut last_poll_time,
-                    config,
-                    &bg_ctx,
-                )
-                .await;
-                spawn_due_retries(config, &bg_ctx);
+        }
+    }
+
+    /// The `createdAfter` cutoff for a poll starting at `poll_started`: the last complete poll
+    /// minus two intervals (uploads finishing just before a poll are not missed), reaching
+    /// further back for any upload still waiting for its thumbnail.
+    fn listing_cutoff(
+        &self,
+        poll_started: DateTime<Utc>,
+        poll_interval_secs: u32,
+    ) -> DateTime<Utc> {
+        let buffer = TimeDelta::seconds(i64::from(poll_interval_secs).saturating_mul(2));
+        let regular = self
+            .last_poll_time
+            .unwrap_or(poll_started)
+            .checked_sub_signed(buffer)
+            .unwrap_or(poll_started);
+        // One second of slack: `createdAfter` is exclusive and timestamps are rounded to ms.
+        self.pending
+            .values()
+            .filter_map(|pending| pending.since.checked_sub_signed(TimeDelta::seconds(1)))
+            .fold(regular, DateTime::min)
+    }
+
+    /// Updates the waiting list from one listing: assets now listed with a thumbnail leave it,
+    /// newly seen ones join it, and those that vanished from a complete listing (deleted or
+    /// trashed) or waited longer than [`MAX_PENDING_THUMBNAIL_WAIT`] are dropped.
+    fn update_pending(
+        &mut self,
+        listed_pending: &[PendingAsset],
+        listing_complete: bool,
+        cutoff: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) {
+        if listing_complete {
+            let still_pending: HashSet<Uuid> =
+                listed_pending.iter().map(|asset| asset.id).collect();
+            self.pending.retain(|asset_id, _| {
+                let keep = still_pending.contains(asset_id);
+                if !keep {
+                    debug!(
+                        "Asset {asset_id} is no longer listed; stopped waiting for its thumbnail"
+                    );
+                }
+                keep
+            });
+        }
+        for asset in listed_pending {
+            if self.known_assets.contains(&asset.id) {
+                continue;
             }
+            self.pending
+                .entry(asset.id)
+                .or_insert_with(|| PendingThumbnail {
+                    since: asset.created_at.unwrap_or(cutoff),
+                    first_seen: now,
+                });
+        }
+        self.pending.retain(|asset_id, pending| {
+            let keep = now.signed_duration_since(pending.first_seen) < MAX_PENDING_THUMBNAIL_WAIT;
+            if !keep {
+                warn!(
+                    "Gave up on asset {asset_id}: Immich has not generated its thumbnail after {} hours. Check Immich's thumbnail job; the next batch or combined run picks it up once the thumbnail exists",
+                    MAX_PENDING_THUMBNAIL_WAIT.num_hours()
+                );
+            }
+            keep
+        });
+        if !self.pending.is_empty() {
+            debug!(
+                "{} new asset(s) waiting for Immich to generate a thumbnail",
+                self.pending.len()
+            );
         }
     }
 }
@@ -236,8 +361,8 @@ struct BackgroundCtx {
     processing_assets: Arc<Mutex<HashSet<Uuid>>>,
     /// Assets waiting for another attempt after a transient failure.
     retries: Arc<Mutex<HashMap<Uuid, RetryState>>>,
-    /// Caps how many assets are downloaded and analyzed at once (`--max-concurrent`).
-    /// Without it every new asset and due retry would hit the AI service simultaneously.
+    /// Caps how many assets are downloaded and analyzed at once (`--max-concurrent`), shared
+    /// with the batch pass in combined mode.
     slots: Arc<Semaphore>,
 }
 
@@ -254,21 +379,15 @@ fn retry_delay(poll_interval_secs: u32, failures: u32) -> Duration {
         .min(MAX_RETRY_DELAY)
 }
 
-async fn handle_api_poll(
-    known_assets: &mut HashSet<Uuid>,
-    is_first_poll: &mut bool,
-    last_poll_time: &mut Option<chrono::DateTime<chrono::Utc>>,
-    config: &MonitorConfig,
-    bg_ctx: &BackgroundCtx,
-) {
-    let poll_started = chrono::Utc::now();
+async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
+    let poll_started = Utc::now();
     // The first poll only sets the watermark. Listing the whole library here would duplicate
     // the batch pass in combined mode, and every later poll filters by `createdAfter` anyway,
     // so pre-existing assets can never show up as "new". Later polls look back two intervals,
     // so uploads from just before startup are still picked up.
-    if *is_first_poll {
-        *is_first_poll = false;
-        *last_poll_time = Some(poll_started);
+    if state.is_first_poll {
+        state.is_first_poll = false;
+        state.last_poll_time = Some(poll_started);
         info!(
             "Watching for assets uploaded after {}",
             poll_started
@@ -278,19 +397,13 @@ async fn handle_api_poll(
         return;
     }
 
-    #[expect(clippy::arithmetic_side_effects)]
-    let buffer_secs = i64::from(config.api_poll_interval) * 2;
-    let since_time = last_poll_time
-        .unwrap_or(poll_started)
-        .checked_sub_signed(chrono::Duration::seconds(buffer_secs))
-        .unwrap_or(poll_started);
-    let since_iso = since_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-    let listing_result = bg_ctx
+    let cutoff = state.listing_cutoff(poll_started, config.api_poll_interval);
+    let since_iso = cutoff.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let listing = match bg_ctx
         .immich_api_provider
         .list_assets(Some(&since_iso))
-        .await;
-
-    let listing = match listing_result {
+        .await
+    {
         Ok(listing) => listing,
         Err(err) => {
             error!("API polling failed: {}", err.user_message());
@@ -298,12 +411,13 @@ async fn handle_api_poll(
         }
     };
 
-    for asset in listing.assets {
-        if known_assets.contains(&asset.id) {
+    for asset in &listing.assets {
+        state.pending.remove(&asset.id);
+        if state.known_assets.contains(&asset.id) {
             continue;
         }
         if spawn_processing(config, bg_ctx, asset.id) {
-            known_assets.insert(asset.id);
+            state.known_assets.insert(asset.id);
             info!(
                 "{}",
                 rust_i18n::t!(
@@ -313,11 +427,18 @@ async fn handle_api_poll(
             );
         }
     }
+    state.update_pending(
+        &listing.pending,
+        listing.failed_keys == 0,
+        cutoff,
+        poll_started,
+    );
 
     // Keep the window open while a key's listing fails, so its new assets are picked up once it
     // recovers — but not forever.
     let keep_window = listing.failed_keys > 0
-        && last_poll_time
+        && state
+            .last_poll_time
             .is_some_and(|last| poll_started.signed_duration_since(last) < MAX_LISTING_LAG);
     if keep_window {
         warn!(
@@ -325,7 +446,7 @@ async fn handle_api_poll(
             listing.failed_keys
         );
     } else {
-        *last_poll_time = Some(poll_started);
+        state.last_poll_time = Some(poll_started);
     }
 }
 
@@ -354,8 +475,8 @@ fn spawn_due_retries(config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
 
 /// Spawns a background task that processes `asset_id`.
 ///
-/// The task waits for a free slot in [`BackgroundCtx::slots`] before downloading the thumbnail,
-/// so at most `max_concurrent` assets are in flight; the rest queue cheaply (no image held).
+/// The task waits for a free slot in [`BackgroundCtx::slots`] before touching Immich, so at
+/// most `max_concurrent` assets are in flight; the rest queue cheaply (no image held).
 ///
 /// Returns `false` (and does nothing) if the asset is already being processed or queued.
 fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uuid) -> bool {
@@ -378,17 +499,12 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
     true
 }
 
-/// Downloads the thumbnail and runs [`process_new_asset`].
+/// Runs [`process_new_asset`] with the monitor's settings.
 async fn process_monitored_asset(
     config: &MonitorConfig,
     bg_ctx: &BackgroundCtx,
     asset_id: Uuid,
 ) -> Result<(), AnalysisError> {
-    let thumbnail_data = bg_ctx
-        .immich_api_provider
-        .get_thumbnail_bytes(&asset_id, config.thumbnail_size)
-        .await?;
-
     let ctx = ProcessingContext::new(
         &bg_ctx.immich_api_provider,
         &bg_ctx.prompt,
@@ -400,7 +516,7 @@ async fn process_monitored_asset(
     )
     .with_tag_limit(config.tag_limit);
 
-    process_new_asset(&ctx, thumbnail_data, asset_id).await
+    process_new_asset(&ctx, asset_id, config.thumbnail_size).await
 }
 
 /// Logs the result of a processing task and schedules a retry for transient failures.
@@ -484,7 +600,7 @@ mod tests {
     use std::num::NonZeroU32;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{method, path_regex},
+        matchers::{method, path, path_regex},
     };
 
     fn monitor_config(max_concurrent: usize) -> MonitorConfig {
@@ -501,49 +617,69 @@ mod tests {
         }
     }
 
+    fn host_manager() -> Arc<HostManager> {
+        Arc::new(HostManager::new(
+            vec!["http://127.0.0.1:9".to_owned()],
+            crate::args::Interface::Ollama,
+            reqwest::Client::new(),
+            "test-model".to_owned(),
+            1,
+            NonZeroU32::new(1),
+            Duration::from_millis(1),
+            Duration::from_mins(1),
+            None,
+            0,
+        ))
+    }
+
+    fn background(immich: &MockServer, max_concurrent: usize) -> BackgroundCtx {
+        BackgroundCtx {
+            immich_api_provider: Arc::new(
+                ApiProvider::new(&immich.uri(), &["key".to_owned()]).expect("valid provider"),
+            ),
+            prompt: "describe".to_owned(),
+            host_manager: host_manager(),
+            processing_assets: Arc::default(),
+            retries: Arc::default(),
+            slots: Arc::new(Semaphore::new(max_concurrent)),
+        }
+    }
+
+    fn search_page(id: Uuid, thumbhash: Option<&str>, created_at: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "assets": {
+                "items": [{ "id": id, "thumbhash": thumbhash, "createdAt": created_at }],
+                "nextPage": null
+            }
+        }))
+    }
+
+    fn created_after(request: &wiremock::Request) -> DateTime<Utc> {
+        let body: serde_json::Value =
+            serde_json::from_slice(&request.body).expect("search body is JSON");
+        let since = body
+            .get("createdAfter")
+            .and_then(serde_json::Value::as_str)
+            .expect("incremental listing sets createdAfter");
+        DateTime::parse_from_rfc3339(since)
+            .expect("valid timestamp")
+            .with_timezone(&Utc)
+    }
+
     /// The first poll only records the start time: no full-library listing (combined mode's
     /// batch pass already does that), and nothing is processed.
     #[tokio::test]
     async fn first_poll_sets_the_watermark_without_listing_the_library() {
         let immich = MockServer::start().await;
         let config = monitor_config(1);
-        let bg_ctx = BackgroundCtx {
-            immich_api_provider: Arc::new(
-                ApiProvider::new(&immich.uri(), &["key".to_owned()]).expect("valid provider"),
-            ),
-            prompt: "describe".to_owned(),
-            host_manager: Arc::new(HostManager::new(
-                vec!["http://127.0.0.1:9".to_owned()],
-                crate::args::Interface::Ollama,
-                reqwest::Client::new(),
-                "test-model".to_owned(),
-                1,
-                NonZeroU32::new(1),
-                Duration::from_millis(1),
-                Duration::from_mins(1),
-                None,
-                0,
-            )),
-            processing_assets: Arc::default(),
-            retries: Arc::default(),
-            slots: Arc::new(Semaphore::new(1)),
-        };
+        let bg_ctx = background(&immich, 1);
 
-        let mut known_assets = HashSet::new();
-        let mut is_first_poll = true;
-        let mut last_poll_time = None;
-        handle_api_poll(
-            &mut known_assets,
-            &mut is_first_poll,
-            &mut last_poll_time,
-            &config,
-            &bg_ctx,
-        )
-        .await;
+        let mut state = PollState::new(HashSet::new(), None);
+        handle_api_poll(&mut state, &config, &bg_ctx).await;
 
-        assert!(!is_first_poll);
-        assert!(last_poll_time.is_some(), "watermark recorded");
-        assert!(known_assets.is_empty());
+        assert!(!state.is_first_poll);
+        assert!(state.last_poll_time.is_some(), "watermark recorded");
+        assert!(state.known_assets.is_empty());
         let requests = immich
             .received_requests()
             .await
@@ -551,39 +687,206 @@ mod tests {
         assert!(requests.is_empty(), "no Immich listing on the first poll");
     }
 
+    /// An upload listed before its thumbnail exists is remembered, the next listing reaches back
+    /// to its upload time even though the regular window has moved on, and it is queued once
+    /// the thumbnail shows up.
+    #[tokio::test]
+    async fn uploads_without_a_thumbnail_are_queued_once_it_exists() {
+        let immich = MockServer::start().await;
+        let asset = Uuid::from_u128(7);
+        let uploaded = Utc::now() - TimeDelta::minutes(30);
+        let uploaded_iso = uploaded.to_rfc3339();
+        Mock::given(method("POST"))
+            .and(path("/api/search/metadata"))
+            .respond_with(search_page(asset, None, &uploaded_iso))
+            .up_to_n_times(1)
+            .mount(&immich)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/search/metadata"))
+            .respond_with(search_page(asset, Some("hash"), &uploaded_iso))
+            .mount(&immich)
+            .await;
+
+        let config = monitor_config(1);
+        let bg_ctx = background(&immich, 1);
+        let mut state = PollState::new(HashSet::new(), Some(Utc::now()));
+
+        handle_api_poll(&mut state, &config, &bg_ctx).await;
+        assert!(
+            state.pending.contains_key(&asset),
+            "waiting for its thumbnail"
+        );
+        assert!(
+            !state.known_assets.contains(&asset),
+            "not queued without a thumbnail"
+        );
+
+        handle_api_poll(&mut state, &config, &bg_ctx).await;
+        assert!(
+            state.known_assets.contains(&asset),
+            "queued once the thumbnail exists"
+        );
+        assert!(state.pending.is_empty());
+
+        let searches: Vec<_> = immich
+            .received_requests()
+            .await
+            .expect("request recording enabled")
+            .into_iter()
+            .filter(|request| request.url.path() == "/api/search/metadata")
+            .collect();
+        let second = searches.get(1).expect("two listings");
+        assert!(
+            created_after(second) < uploaded,
+            "the second listing must still include the 30-minute-old upload"
+        );
+    }
+
+    #[test]
+    fn pending_assets_leave_when_deleted_or_after_the_wait_limit() {
+        let now = Utc::now();
+        let deleted = Uuid::from_u128(1);
+        let expired = Uuid::from_u128(2);
+        let mut state = PollState::new(HashSet::new(), Some(now));
+        state.pending.insert(
+            deleted,
+            PendingThumbnail {
+                since: now,
+                first_seen: now,
+            },
+        );
+        state.pending.insert(
+            expired,
+            PendingThumbnail {
+                since: now,
+                first_seen: now - MAX_PENDING_THUMBNAIL_WAIT - TimeDelta::minutes(1),
+            },
+        );
+        let still_listed = [PendingAsset {
+            id: expired,
+            created_at: None,
+        }];
+
+        // An incomplete listing (a key failed) proves nothing about deletions.
+        state.update_pending(&still_listed, false, now, now);
+        assert!(state.pending.contains_key(&deleted));
+        assert!(
+            !state.pending.contains_key(&expired),
+            "gave up after the wait limit"
+        );
+
+        state.update_pending(&[], true, now, now);
+        assert!(state.pending.is_empty(), "no longer listed means deleted");
+    }
+
+    #[test]
+    fn listing_cutoff_reaches_back_to_the_oldest_pending_upload() {
+        let now = Utc::now();
+        let mut state = PollState::new(HashSet::new(), Some(now));
+        assert_eq!(state.listing_cutoff(now, 10), now - TimeDelta::seconds(20));
+
+        let uploaded = now - TimeDelta::hours(2);
+        state.pending.insert(
+            Uuid::from_u128(1),
+            PendingThumbnail {
+                since: uploaded,
+                first_seen: now,
+            },
+        );
+        assert_eq!(
+            state.listing_cutoff(now, 10),
+            uploaded - TimeDelta::seconds(1)
+        );
+    }
+
+    #[test]
+    fn startup_pending_assets_are_seeded_only_when_recent() {
+        let now = Utc::now();
+        let recent = Uuid::from_u128(1);
+        let old = Uuid::from_u128(2);
+        let unknown_age = Uuid::from_u128(3);
+        let known = Uuid::from_u128(4);
+        let mut state = PollState::new(HashSet::from([known]), Some(now));
+        state.seed_pending(
+            &[
+                PendingAsset {
+                    id: recent,
+                    created_at: Some(now - TimeDelta::minutes(5)),
+                },
+                PendingAsset {
+                    id: old,
+                    created_at: Some(now - TimeDelta::days(30)),
+                },
+                PendingAsset {
+                    id: unknown_age,
+                    created_at: None,
+                },
+                PendingAsset {
+                    id: known,
+                    created_at: Some(now),
+                },
+            ],
+            now,
+        );
+        assert_eq!(
+            state.pending.keys().copied().collect::<Vec<_>>(),
+            vec![recent]
+        );
+    }
+
+    /// A described asset is skipped after the metadata check, without downloading its thumbnail.
+    #[tokio::test]
+    async fn skipped_assets_are_not_downloaded() {
+        let immich = MockServer::start().await;
+        let asset = Uuid::from_u128(9);
+        Mock::given(method("GET"))
+            .and(path(format!("/api/assets/{asset}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "exifInfo": { "description": "Written by a person" }
+            })))
+            .mount(&immich)
+            .await;
+        let bg_ctx = background(&immich, 1);
+        let ctx = ProcessingContext::new(
+            &bg_ctx.immich_api_provider,
+            "describe",
+            &bg_ctx.host_manager,
+            OverwritePolicy::None,
+            false,
+            false,
+            false,
+        );
+
+        process_new_asset(&ctx, asset, ThumbnailSize::Thumbnail)
+            .await
+            .expect("skipping is not an error");
+
+        let requests = immich
+            .received_requests()
+            .await
+            .expect("request recording enabled");
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.url.path().ends_with("/thumbnail")),
+            "no thumbnail download for a skipped asset"
+        );
+    }
+
     /// Monitor mode must start at most `max_concurrent` assets at once, however many are queued.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn monitor_mode_caps_in_flight_assets_at_max_concurrent() {
         let immich = MockServer::start().await;
-        // Slow thumbnail downloads keep every started task "in flight" while we count.
+        // Slow metadata lookups keep every started task "in flight" while we count.
         Mock::given(method("GET"))
-            .and(path_regex("^/api/assets/[^/]+/thumbnail$"))
+            .and(path_regex("^/api/assets/[^/]+$"))
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(800)))
             .mount(&immich)
             .await;
 
         let config = monitor_config(2);
-        let bg_ctx = BackgroundCtx {
-            immich_api_provider: Arc::new(
-                ApiProvider::new(&immich.uri(), &["key".to_owned()]).expect("valid provider"),
-            ),
-            prompt: "describe".to_owned(),
-            host_manager: Arc::new(HostManager::new(
-                vec!["http://127.0.0.1:9".to_owned()],
-                crate::args::Interface::Ollama,
-                reqwest::Client::new(),
-                "test-model".to_owned(),
-                1,
-                NonZeroU32::new(1),
-                Duration::from_millis(1),
-                Duration::from_mins(1),
-                None,
-                0,
-            )),
-            processing_assets: Arc::default(),
-            retries: Arc::default(),
-            slots: Arc::new(Semaphore::new(config.max_concurrent)),
-        };
+        let bg_ctx = background(&immich, config.max_concurrent);
 
         for id in 1..=6_u128 {
             assert!(spawn_processing(&config, &bg_ctx, Uuid::from_u128(id)));
@@ -595,10 +898,7 @@ mod tests {
             .await
             .expect("request recording enabled")
             .len();
-        assert_eq!(
-            started, 2,
-            "only max_concurrent downloads may start at once"
-        );
+        assert_eq!(started, 2, "only max_concurrent assets may start at once");
         assert_eq!(
             lock(&bg_ctx.processing_assets).len(),
             6,

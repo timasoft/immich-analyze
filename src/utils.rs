@@ -16,11 +16,17 @@ use std::{borrow::Cow, error::Error, io::Cursor, sync::OnceLock};
 use strsim::levenshtein;
 use uuid::Uuid;
 
+/// What to do with one asset, decided by [`check_overwrite_policy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverwriteDecision {
+    /// Leave the asset alone (it already has the description the policy asks for).
     Skip,
+    /// Leave the asset alone: the AI provider permanently rejected it earlier.
     SkipBlocked { reason: String },
+    /// Analyze it; the asset has no description worth keeping (or the policy is `all`).
     AnalyzeFresh,
+    /// Analyze it; the asset has this description, which contains no `[AI]` block
+    /// (`missing-ai` policy). The human text is kept and the AI block appended.
     PreserveExisting(String),
 }
 
@@ -176,14 +182,16 @@ pub async fn check_overwrite_policy(
 
 /// Builds the description to store for an asset.
 ///
-/// The AI text is wrapped in `[AI]...[/AI]` markers unless `disable_ai_wrapper` is set. When
-/// `preserve_human` is set, an existing `[AI]...[/AI]` block is replaced in place, keeping any
-/// surrounding human-written text; if the existing text contains no AI block, the new block is
-/// appended instead.
+/// The AI text is wrapped in `[AI]...[/AI]` markers unless `disable_ai_wrapper` is set, in
+/// which case the plain AI text replaces the whole description. When `keep_human_text` is set
+/// (see [`crate::config::ProcessingContext::keeps_human_text`]), an existing `[AI]...[/AI]`
+/// block is replaced in place, keeping any surrounding human-written text; if the existing text
+/// contains no AI block, the new block is appended instead. Without it the stored description
+/// is just the AI block.
 ///
 /// `existing_description` is the description the caller already knows about. `None` means
-/// "unknown", not "empty": with `preserve_human` set this function then looks the description up
-/// itself via [`ApiProvider::get_description`].
+/// "unknown", not "empty": with `keep_human_text` set this function then looks the description
+/// up itself via [`ApiProvider::get_description`].
 ///
 /// # Errors
 /// Returns every error [`ApiProvider::get_description`] can return:
@@ -192,7 +200,7 @@ pub async fn check_overwrite_policy(
 pub async fn build_final_description(
     analysis: &ImageAnalysisResult,
     immich_api_provider: &ApiProvider,
-    preserve_human: bool,
+    keep_human_text: bool,
     existing_description: Option<String>,
     disable_ai_wrapper: bool,
 ) -> Result<String, AnalysisError> {
@@ -202,7 +210,7 @@ pub async fn build_final_description(
 
     let ai_wrapped = format!("[AI]\n{}\n[/AI]", analysis.description.trim());
 
-    if !preserve_human {
+    if !keep_human_text {
         return Ok(ai_wrapped);
     }
 
@@ -213,7 +221,7 @@ pub async fn build_final_description(
             .await
         {
             Ok(Some(desc)) => desc,
-            Ok(None) => ai_wrapped.clone(),
+            Ok(None) => return Ok(ai_wrapped),
             Err(err) => {
                 warn!(
                     "Failed to get existing description for asset {}, cannot preserve human text: {}",
@@ -224,14 +232,57 @@ pub async fn build_final_description(
         },
     };
 
-    let re = get_ai_block_pattern();
-    if re.is_match(&existing) {
-        Ok(re
-            .replace(&existing, format!("\n{ai_wrapped}\n"))
-            .trim()
-            .to_owned())
+    Ok(merge_ai_block(&existing, &ai_wrapped))
+}
+
+/// Puts `ai_block` in place of the first `[AI]...[/AI]` block of `existing`, or after it.
+///
+/// The block goes after the existing text when that has no AI block. The text around the block is kept verbatim apart from
+/// surrounding whitespace, and the parts are separated by one blank line.
+///
+/// The block is spliced in by position rather than through a regex replacement, so `$` in the
+/// AI text (`"costs $20"`) is never read as a capture-group reference.
+#[must_use]
+pub fn merge_ai_block(existing: &str, ai_block: &str) -> String {
+    let (before, after) = get_ai_block_pattern()
+        .find(existing)
+        .map_or((existing, ""), |found| {
+            (
+                existing.get(..found.start()).unwrap_or_default(),
+                existing.get(found.end()..).unwrap_or_default(),
+            )
+        });
+    [before.trim(), ai_block, after.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The human-written part of a stored description: every `[AI]...[/AI]` block and every line
+/// carrying a [`BLOCKED_MARKER_PREFIX`] marker removed. `None` when nothing is left.
+///
+/// Descriptions written with `--disable-ai-wrapper` cannot be told apart from human text and
+/// are returned unchanged (apart from blocked-marker lines).
+#[must_use]
+pub fn human_text(description: &str) -> Option<String> {
+    let kept = get_ai_block_pattern()
+        .split(description)
+        .flat_map(str::lines)
+        .filter(|line| !line.contains(BLOCKED_MARKER_PREFIX))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Collapse the blank lines left behind by removed blocks.
+    let collapsed = kept
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if collapsed.is_empty() {
+        None
     } else {
-        Ok(format!("{}\n\n{}", existing.trim(), ai_wrapped))
+        Some(collapsed)
     }
 }
 
@@ -246,10 +297,15 @@ pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
         error!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
         Err("incompatible flags".into())
     } else {
-        if args.disable_ai_wrapper
-            && args.effective_overwrite_policy() == OverwritePolicy::MissingAi
-        {
+        let policy = args.effective_overwrite_policy();
+        if args.disable_ai_wrapper && policy == OverwritePolicy::MissingAi {
             warn!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+        }
+        if args.preserve_human && policy == OverwritePolicy::None {
+            warn!(
+                "{}",
+                rust_i18n::t!("warning.preserve_human_with_policy_none")
+            );
         }
         Ok(())
     }
