@@ -5,7 +5,7 @@ use crate::{
     health::mark_activity,
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::{ApiProvider, AssetRef},
-    progress::Indicator,
+    progress::{Indicator, format_duration},
     prompt_enricher::enrich_prompt_if_needed,
     slots::{Lane, Slots},
     utils::{
@@ -15,7 +15,7 @@ use crate::{
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
 use log::info;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -148,6 +148,8 @@ pub async fn process_assets_concurrently_with_slots(
                 None => None,
             };
             mark_activity();
+            // Started after the slot is acquired, so queueing time is not counted.
+            let started = Instant::now();
             let ctx = ProcessingContext::new(
                 immich_api_provider,
                 &prompt,
@@ -168,7 +170,11 @@ pub async fn process_assets_concurrently_with_slots(
             .await;
             let label = immich_api_provider.asset_label(&asset_id);
             let message = match &result {
-                Ok(_) => rust_i18n::t!("progress.finished", asset_id = label),
+                Ok(_) => rust_i18n::t!(
+                    "progress.finished",
+                    asset_id = label,
+                    elapsed = format_duration(started.elapsed())
+                ),
                 Err(
                     AnalysisError::AlreadyProcessed { .. }
                     | AnalysisError::AssetNotFound { .. }
