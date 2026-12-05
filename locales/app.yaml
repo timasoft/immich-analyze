@@ -8,7 +8,7 @@ main.model_name:
 main.max_concurrent:
   en: " Maximum concurrent requests: %{count}"
 main.timeout:
-  en: " Request timeout: %{seconds} seconds"
+  en: " AI request timeout: %{seconds} seconds"
 main.analysis_results:
   en: " Analysis results"
 main.statistics:
@@ -28,15 +28,15 @@ main.total_processed:
 main.error_recommendations:
   en: " Error recommendations"
 main.ignore_existing_enabled:
-  en: " Ignore existing asset descriptions mode enabled"
+  en: " Overwrite policy 'all': every asset is analyzed and its description replaced (human text outside [AI] blocks is kept only with --preserve-human)"
 main.missing_ai_enabled:
-  en: " Processing assets without [AI] block (skipping those with AI descriptions)"
+  en: " Overwrite policy 'missing-ai': analyzing assets without an [AI] block; existing human-written text is kept and the [AI] block appended"
 main.asset_already_described:
   en: " Asset %{asset_id} already has a description. Skipping."
 main.images_to_process:
   en: " Images to process: %{count}"
 main.combined_mode_activated:
-  en: " Combined mode activated: processing existing images then monitoring for new ones"
+  en: " Combined mode activated: listing the library once, processing it in the background while watching for new uploads"
 main.asset_descriptions_updated:
   en: " All updates completed"
 main.immich_api_connected:
@@ -86,11 +86,11 @@ recommendation.check_ai_servers:
 monitor.api_monitoring_started:
   en: " Started monitoring via Immich API"
 monitor.stop_instructions:
-  en: " To stop, press Ctrl+C"
+  en: " To stop, press Ctrl+C or send SIGTERM (podman/docker stop)"
 monitor.stop_signal_received:
-  en: " Received %{signal} signal. Stopping monitoring..."
+  en: " Received %{signal}, stopping"
 monitor.stopping_monitoring:
-  en: " Stopping monitoring..."
+  en: " Stopped. Analyses still in progress were abandoned; descriptions are written in one request, so none is left half-written"
 monitor.asset_detected:
   en: " New asset detected: %{asset_id}"
 monitor.api_asset_queued:
@@ -152,7 +152,9 @@ error.batch_mode_failed:
 error.no_hosts_configured:
   en: " No AI service hosts are configured"
 warning.disable_ai_wrapper_missing_ai:
-  en: " --disable-ai-wrapper with --overwrite-policy missing-ai will re-analyze every asset (no [AI] tag to detect)"
+  en: " --disable-ai-wrapper with --overwrite-policy missing-ai re-analyzes every asset on every run (no [AI] tag to detect) and replaces each description, human-written text included"
+warning.preserve_human_with_policy_none:
+  en: "--preserve-human has no effect with overwrite policy 'none': only assets without any description are analyzed. Use --overwrite-policy all to refresh AI blocks while keeping human text"
 error.all_hosts_unavailable:
   en: " All servers are unavailable. Cannot process image."
 error.ai_request_timeout:

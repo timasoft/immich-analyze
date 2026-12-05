@@ -1,6 +1,5 @@
 //! Tests for [`immich_analyze::immich_api`]: provider configuration and the deserialization of the
-//! Immich REST payloads. The HTTP round trips are deliberately not covered — they would require a
-//! mock server.
+//! Immich REST payloads, plus URL building against a mock server.
 
 use immich_analyze::{
     error::AnalysisError,
@@ -180,4 +179,38 @@ fn assets_without_exif_data_parse_without_exif_info() {
 #[test]
 fn asset_payloads_without_an_id_are_rejected() {
     assert!(serde_json::from_str::<AssetResponse>(r#"{"exifInfo": null}"#).is_err());
+}
+
+/// A base URL with a path prefix (Immich behind a reverse proxy at `/immich`) keeps the prefix.
+#[tokio::test]
+async fn base_url_path_prefix_is_kept() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/immich/api/server/ping"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{\"res\":\"pong\"}"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    for base in [
+        format!("{}/immich", server.uri()),
+        format!("{}/immich/", server.uri()),
+    ] {
+        let provider = ApiProvider::new(&base, &["key".to_owned()]).expect("valid configuration");
+        provider
+            .wait_until_ready(1, 1)
+            .await
+            .expect("ping reaches /immich/api/server/ping");
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/immich/api/server/ping"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"res\":\"pong\"}"))
+            .mount(&server)
+            .await;
+    }
 }

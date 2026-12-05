@@ -9,7 +9,7 @@ use immich_analyze::{
         BLOCKED_MARKER_PREFIX, OverwriteDecision, ProviderMessageClass, blocked_marker_text,
         build_final_description, check_overwrite_policy, classify_provider_message, closest_name,
         default_headers, extract_blocked_reason, format_error_chain, get_ai_block_pattern,
-        image_bytes_to_png_base64, is_model_served,
+        human_text, image_bytes_to_png_base64, is_model_served, merge_ai_block,
     },
 };
 use reqwest::{StatusCode, header::USER_AGENT};
@@ -431,4 +431,63 @@ async fn overwrite_policy_none_reports_lookup_failures() {
         result,
         Err(AnalysisError::ImmichConnectionError { .. })
     ));
+}
+
+/// Dollar signs in the AI text are literal, not regex capture-group references.
+#[tokio::test]
+async fn build_final_description_keeps_dollar_signs_when_replacing_a_block() {
+    let description = build_final_description(
+        &analysis("Sign reads $20 off, cost $5, ${name}"),
+        &unreachable_provider(),
+        true,
+        Some("My note\n\n[AI]\nold\n[/AI]".to_owned()),
+        false,
+    )
+    .await
+    .expect("no lookup needed");
+
+    assert_eq!(
+        description,
+        "My note\n\n[AI]\nSign reads $20 off, cost $5, ${name}\n[/AI]"
+    );
+}
+
+#[test]
+fn merge_ai_block_handles_text_only_on_one_side() {
+    assert_eq!(
+        merge_ai_block("[AI]\nold\n[/AI]", "[AI]\nnew\n[/AI]"),
+        "[AI]\nnew\n[/AI]"
+    );
+    assert_eq!(
+        merge_ai_block("[AI]old[/AI]\n\n\nAfter", "[AI]\nnew\n[/AI]"),
+        "[AI]\nnew\n[/AI]\n\nAfter"
+    );
+    assert_eq!(
+        merge_ai_block("  Before  ", "[AI]\nnew\n[/AI]"),
+        "Before\n\n[AI]\nnew\n[/AI]"
+    );
+}
+
+#[test]
+fn human_text_drops_ai_blocks_and_blocked_markers() {
+    assert_eq!(
+        human_text("Trip to Rome\n\n[AI]\nA fountain\n[/AI]\n\nWith Melissa").as_deref(),
+        Some("Trip to Rome\n\nWith Melissa")
+    );
+    assert_eq!(human_text("[AI]\nonly AI\n[/AI]"), None);
+    assert_eq!(
+        human_text(&format!("{BLOCKED_MARKER_PREFIX}: nope (HTTP 400)")),
+        None
+    );
+    assert_eq!(
+        human_text("Just a person's note").as_deref(),
+        Some("Just a person's note")
+    );
+}
+
+#[test]
+fn health_stale_limit_covers_one_ai_request() {
+    use immich_analyze::health::stale_after;
+    assert_eq!(stale_after(30), 120);
+    assert_eq!(stale_after(300), 360);
 }

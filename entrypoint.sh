@@ -3,9 +3,9 @@
 # immich-analyze command line arguments, then replaces itself with the binary.
 #
 # IMMICH_API_URL, IMMICH_API_KEY, IMMICH_ANALYZE_API_KEY,
-# IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS and IMMICH_ANALYZE_LIMIT_TAGS are read
-# from the environment by the binary itself, so they are not turned into
-# arguments here.
+# IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS, IMMICH_ANALYZE_LIMIT_TAGS and
+# IMMICH_ANALYZE_IMMICH_TIMEOUT are read from the environment by the binary
+# itself, so they are not turned into arguments here.
 set -euo pipefail
 
 export RUST_LOG="${RUST_LOG:-info}"

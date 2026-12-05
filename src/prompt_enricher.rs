@@ -1,4 +1,4 @@
-use crate::config::ProcessingContext;
+use crate::{config::ProcessingContext, utils::human_text};
 use chrono::{Datelike as _, Month, NaiveDate};
 use log::{debug, warn};
 use uuid::Uuid;
@@ -328,7 +328,10 @@ fn is_date_tag(tag: &str) -> bool {
 }
 
 /// Computes age at the time the photo was taken.
-fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u32> {
+///
+/// A February 29 birthday counts as March 1 in non-leap years.
+#[must_use]
+pub fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u32> {
     let birth = NaiveDate::parse_from_str(birth_date?, "%Y-%m-%d").ok()?;
     let photo_str = photo_date?;
     let photo = if photo_str.len() >= 10 {
@@ -338,7 +341,9 @@ fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u
     };
 
     let age_years = photo.year().checked_sub(birth.year())?;
-    let birthday_this_year = birth.with_year(photo.year())?;
+    let birthday_this_year = birth
+        .with_year(photo.year())
+        .or_else(|| NaiveDate::from_ymd_opt(photo.year(), 3, 1))?;
     if photo < birthday_this_year {
         u32::try_from(age_years.checked_sub(1)?).ok()
     } else {
@@ -415,7 +420,9 @@ pub async fn enrich_prompt_if_needed(
                     )
                     .with_rating(exif.rating)
                     .with_time_zone(exif.time_zone)
-                    .with_exif_description(exif.description);
+                    // Only the human-written part: feeding the previous `[AI]` answer (or a
+                    // blocked marker) back in makes re-analysis echo the old description.
+                    .with_exif_description(exif.description.as_deref().and_then(human_text));
             } else {
                 context = context.with_created_at(metadata.file_created_at);
             }
