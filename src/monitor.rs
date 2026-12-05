@@ -5,7 +5,9 @@ use crate::{
     health::mark_activity,
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::{ApiProvider, PendingAsset},
+    progress::{MonitorCounter, MonitorOutcome},
     prompt_enricher::enrich_prompt_if_needed,
+    slots::{Lane, Slots},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
@@ -17,10 +19,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{
-    sync::Semaphore,
-    time::{Instant, MissedTickBehavior},
-};
+use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 /// Checks the overwrite policy, then downloads the thumbnail and writes the AI description back
@@ -165,8 +164,8 @@ pub struct StartState {
     /// once Immich generates it (if uploaded within [`MAX_PENDING_THUMBNAIL_WAIT`]).
     pub pending: Vec<PendingAsset>,
     /// Concurrency limit shared with the batch pass. `None` creates one with
-    /// [`MonitorConfig::max_concurrent`] permits.
-    pub slots: Option<Arc<Semaphore>>,
+    /// [`MonitorConfig::max_concurrent`] slots.
+    pub slots: Option<Arc<Slots>>,
 }
 
 /// Monitor for new assets by polling the Immich API. Runs until the task is dropped (the
@@ -193,7 +192,8 @@ pub async fn run(
         retries: Arc::default(),
         slots: start
             .slots
-            .unwrap_or_else(|| Arc::new(Semaphore::new(config.max_concurrent))),
+            .unwrap_or_else(|| Slots::new(config.max_concurrent)),
+        progress: Arc::default(),
     };
 
     info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
@@ -363,7 +363,9 @@ struct BackgroundCtx {
     retries: Arc<Mutex<HashMap<Uuid, RetryState>>>,
     /// Caps how many assets are downloaded and analyzed at once (`--max-concurrent`), shared
     /// with the batch pass in combined mode.
-    slots: Arc<Semaphore>,
+    slots: Arc<Slots>,
+    /// Running totals for the progress line.
+    progress: Arc<Mutex<MonitorCounter>>,
 }
 
 /// Locks a bookkeeping set; a poisoned lock is recovered because the data stays consistent
@@ -411,6 +413,7 @@ async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: 
         }
     };
 
+    let mut queued = 0_usize;
     for asset in &listing.assets {
         state.pending.remove(&asset.id);
         if state.known_assets.contains(&asset.id) {
@@ -418,6 +421,7 @@ async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: 
         }
         if spawn_processing(config, bg_ctx, asset.id) {
             state.known_assets.insert(asset.id);
+            queued = queued.saturating_add(1);
             info!(
                 "{}",
                 rust_i18n::t!(
@@ -426,6 +430,10 @@ async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: 
                 )
             );
         }
+    }
+    if queued > 0 {
+        let waiting = lock(&bg_ctx.processing_assets).len();
+        info!("Monitor: {queued} new asset(s) queued, {waiting} waiting");
     }
     state.update_pending(
         &listing.pending,
@@ -487,14 +495,12 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
     let task_ctx = bg_ctx.clone();
     let task_config = config.clone();
     tokio::spawn(async move {
-        // The semaphore is never closed, so acquiring only fails if that invariant breaks.
-        let Ok(_permit) = Arc::clone(&task_ctx.slots).acquire_owned().await else {
-            lock(&task_ctx.processing_assets).remove(&asset_id);
-            return;
-        };
+        let _permit = task_ctx.slots.acquire(Lane::Monitor).await;
         let result = process_monitored_asset(&task_config, &task_ctx, asset_id).await;
         lock(&task_ctx.processing_assets).remove(&asset_id);
+        let outcome = monitor_outcome(&result);
         record_outcome(&task_config, &task_ctx, asset_id, result);
+        log_progress(&task_ctx, outcome);
     });
     true
 }
@@ -517,6 +523,30 @@ async fn process_monitored_asset(
     .with_tag_limit(config.tag_limit);
 
     process_new_asset(&ctx, asset_id, config.thumbnail_size).await
+}
+
+/// Classifies a processing result for the progress line: anything that leaves nothing more to
+/// do for the asset (described, skipped, permanently rejected, deleted) counts as finished.
+const fn monitor_outcome(result: &Result<(), AnalysisError>) -> MonitorOutcome {
+    match result {
+        Ok(())
+        | Err(
+            AnalysisError::AlreadyProcessed { .. }
+            | AnalysisError::AssetNotFound { .. }
+            | AnalysisError::PermanentlyRejected { .. },
+        ) => MonitorOutcome::Finished,
+        Err(_) => MonitorOutcome::Failed,
+    }
+}
+
+/// Counts one finished monitor asset and logs the progress line when it is due.
+fn log_progress(bg_ctx: &BackgroundCtx, outcome: MonitorOutcome) {
+    let waiting = lock(&bg_ctx.processing_assets).len();
+    let retries = lock(&bg_ctx.retries).len();
+    let due = lock(&bg_ctx.progress).record(outcome, waiting, retries, std::time::Instant::now());
+    if let Some(line) = due {
+        info!("{line}");
+    }
 }
 
 /// Logs the result of a processing task and schedules a retry for transient failures.
@@ -641,7 +671,8 @@ mod tests {
             host_manager: host_manager(),
             processing_assets: Arc::default(),
             retries: Arc::default(),
-            slots: Arc::new(Semaphore::new(max_concurrent)),
+            slots: Slots::new(max_concurrent),
+            progress: Arc::default(),
         }
     }
 

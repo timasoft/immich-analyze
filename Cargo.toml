@@ -34,6 +34,7 @@ url = "2.5.8"
 uuid = { version = "1.23", features = ["serde"] }
 
 [dev-dependencies]
+tokio = { version = "1.52", features = ["test-util"] }
 wiremock = "0.6"
 
 [lints.clippy]
