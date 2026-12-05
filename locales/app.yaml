@@ -56,7 +56,7 @@ progress.skipped:
 progress.error:
   en: " Error processing %{asset_id}: %{error}"
 progress.finished:
-  en: " Finished processing: %{asset_id}"
+  en: " Finished processing: %{asset_id} (took %{elapsed})"
 progress.processing_complete:
   en: " Processing completed"
 
@@ -98,7 +98,7 @@ monitor.api_asset_queued:
 monitor.asset_already_described:
   en: " Asset %{asset_id} already has a description. Skipping."
 monitor.processing_success:
-  en: " Successfully processed: %{asset_id}"
+  en: " Successfully processed: %{asset_id} (took %{elapsed})"
 monitor.description_updated:
   en: " Description updated for: %{asset_id}"
 

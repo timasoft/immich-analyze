@@ -5,7 +5,7 @@ use crate::{
     health::mark_activity,
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::{ApiProvider, PendingAsset},
-    progress::{MonitorCounter, MonitorOutcome},
+    progress::{MonitorCounter, MonitorOutcome, format_duration},
     prompt_enricher::enrich_prompt_if_needed,
     slots::{Lane, Slots},
     utils::{
@@ -37,6 +37,7 @@ pub async fn process_new_asset(
     asset_id: Uuid,
     thumbnail_size: ThumbnailSize,
 ) -> Result<(), AnalysisError> {
+    let started = Instant::now();
     let label = ctx.immich_api_provider.asset_label(&asset_id);
     info!(
         "{}",
@@ -100,7 +101,11 @@ pub async fn process_new_asset(
     if !rejected {
         info!(
             "{}",
-            rust_i18n::t!("monitor.processing_success", asset_id = label)
+            rust_i18n::t!(
+                "monitor.processing_success",
+                asset_id = label,
+                elapsed = format_duration(started.elapsed())
+            )
         );
     }
 
