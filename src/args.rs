@@ -1,4 +1,6 @@
+use crate::prompt_enricher::DEFAULT_TAG_LIMIT;
 use clap::{Parser, ValueEnum};
+use std::num::NonZeroU32;
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[value(rename_all = "lower")]
@@ -12,9 +14,9 @@ pub enum Interface {
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThumbnailSize {
     /// Preview rendition (higher resolution, slower analysis)
-    #[default]
     Preview,
-    /// Thumbnail rendition (lower resolution, faster analysis)
+    /// Thumbnail rendition (lower resolution, faster analysis; the default)
+    #[default]
     Thumbnail,
     /// Fullsize rendition (highest resolution, slowest analysis)
     Fullsize,
@@ -32,17 +34,18 @@ impl std::fmt::Display for ThumbnailSize {
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverwritePolicy {
-    /// Skip any asset that already has a description
+    /// Only analyze assets without any description
     #[default]
     None,
-    /// Process all assets regardless of existing descriptions
+    /// Analyze every asset; the description is replaced (only its `[AI]` block with --preserve-human)
     All,
-    /// Skip only if description contains `[AI]...[/AI]` block; process human-only and empty descriptions
+    /// Analyze assets without an `[AI]...[/AI]` block (empty or human-only descriptions); human
+    /// text is kept and the `[AI]` block appended
     MissingAi,
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 #[expect(clippy::struct_excessive_bools)]
 pub struct Args {
     /// Enable API monitoring mode
@@ -51,17 +54,21 @@ pub struct Args {
     /// Enable combined mode: process existing images then monitor for new ones
     #[arg(short, long)]
     pub combined: bool,
-    /// Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
+    /// Analyze every asset, even those that already have a description (same as
+    /// --overwrite-policy all). Existing descriptions are replaced unless --preserve-human is set
     #[arg(short, long)]
     pub overwrite_existing: bool,
-    /// Overwrite policy [default: none]:
-    /// none (skip any with description),
-    /// all (process everything),
-    /// missing-ai (process only if no `[AI]...[/AI]` block).
+    /// Which assets to analyze [default: none]:
+    /// none (only assets without any description),
+    /// all (every asset; replaces the description, or only its `[AI]` block with --preserve-human),
+    /// missing-ai (assets without an `[AI]...[/AI]` block; human-written text is always kept and
+    /// the `[AI]` block appended).
     /// Takes precedence over --overwrite-existing.
     #[arg(short = 'O', long, value_enum)]
     pub overwrite_policy: Option<OverwritePolicy>,
-    /// When overwriting or adding, preserve human-entered text by only replacing the `[AI]...[/AI]` block
+    /// Keep human-written text: replace only the `[AI]...[/AI]` block, or append one when there
+    /// is none. Matters with --overwrite-policy all; missing-ai always keeps human text and none
+    /// only analyzes assets without a description
     #[arg(short, long, conflicts_with = "disable_ai_wrapper")]
     pub preserve_human: bool,
     /// Immich API base URL (required)
@@ -79,10 +86,18 @@ pub struct Args {
     /// API poll interval in seconds
     #[arg(long, default_value_t = 10)]
     pub api_poll_interval: u32,
-    /// Which Immich thumbnail rendition to analyze: preview (higher
-    /// resolution, slower analysis), thumbnail (lower resolution, faster)
-    /// or fullsize (highest resolution, slowest)
-    #[arg(long, value_enum, default_value = "preview")]
+    /// Monitor mode: how many times to retry an asset that failed with a transient error
+    /// (Immich or AI host unreachable, 5xx, timeout), with exponential backoff. 0 disables retries
+    #[arg(
+        long,
+        env = "IMMICH_ANALYZE_MONITOR_RETRY_ATTEMPTS",
+        default_value_t = 5
+    )]
+    pub monitor_retry_attempts: u32,
+    /// Which Immich thumbnail rendition to analyze: thumbnail (lower
+    /// resolution, faster; the default), preview (higher resolution, slower
+    /// analysis) or fullsize (highest resolution, slowest)
+    #[arg(long, value_enum, default_value_t = ThumbnailSize::Thumbnail)]
     pub thumbnail_size: ThumbnailSize,
     /// Downscale images whose longest edge exceeds this many pixels before sending
     /// them to the AI service (preserves aspect ratio). 0 disables downscaling
@@ -113,12 +128,26 @@ pub struct Args {
     /// Maximum number of concurrent requests
     #[arg(long, default_value_t = 4)]
     pub max_concurrent: usize,
-    /// Host availability check interval in seconds
+    /// Circuit breaker cooldown in seconds after a host first trips; doubles on each further
+    /// trip up to --breaker-max-cooldown
     #[arg(long, default_value_t = 60)]
     pub unavailable_duration: u64,
-    /// HTTP request timeout in seconds
+    /// Consecutive failures (5xx, timeout, connection error) that open a host's circuit
+    /// breaker. HTTP 429 never counts: it only pauses the host for Retry-After
+    #[arg(long, default_value_t = NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN))]
+    pub breaker_failure_threshold: NonZeroU32,
+    /// Upper limit in seconds for circuit breaker cooldowns, 429 pauses, Retry-After values
+    /// and the backoff between retry cycles
+    #[arg(long, default_value_t = 600)]
+    pub breaker_max_cooldown: u64,
+    /// AI request timeout in seconds (one analysis, including time queued in the model server).
+    /// The health endpoint allows this plus 60 s without activity
     #[arg(long, default_value_t = 300)]
     pub timeout: u64,
+    /// Timeout in seconds for each Immich API request, including the thumbnail download.
+    /// Raise it for --thumbnail-size fullsize over a slow connection
+    #[arg(long, env = "IMMICH_ANALYZE_IMMICH_TIMEOUT", default_value_t = 60)]
+    pub immich_timeout: u64,
     /// Prompt for generating image description
     #[arg(
         long,
@@ -130,19 +159,22 @@ pub struct Args {
         )
     )]
     pub prompt: String,
-    /// Interface language (ru, en)
-    #[arg(long, default_value = "")]
-    pub lang: String,
     /// Maximum number of retry attempts (0 = infinite)
     #[arg(long, default_value_t = 0)]
     pub max_retries: u32,
-    /// Delay between retry cycles in seconds (fixed)
+    /// Initial delay between retry cycles in seconds; doubles on each cycle (with jitter) up
+    /// to --breaker-max-cooldown. Also the first pause after a 429 without Retry-After
     #[arg(long, default_value_t = 5)]
     pub retry_delay_seconds: u64,
     /// Enable prompt enrichment with asset metadata (date, location, camera info)
     #[arg(long, default_value_t = false)]
     pub enrich_prompt: bool,
-    /// Disable `[AI]...[/AI]` wrapper around AI-generated description
+    /// With --enrich-prompt: maximum characters of tag text added to the prompt. Tags that are
+    /// entirely a date (2024-03-15, 2024/March) are dropped first. 0 disables filtering and the limit
+    #[arg(long, env = "IMMICH_ANALYZE_LIMIT_TAGS", default_value_t = DEFAULT_TAG_LIMIT)]
+    pub limit_tags: usize,
+    /// Store the AI text without the `[AI]...[/AI]` wrapper. The whole description is then
+    /// replaced (human text included), and later runs cannot tell AI text from human text
     #[arg(long, default_value_t = false, conflicts_with = "preserve_human")]
     pub disable_ai_wrapper: bool,
     /// Disable final output with analysis results and statistics after batch processing

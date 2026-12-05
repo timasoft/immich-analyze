@@ -8,12 +8,12 @@ use immich_analyze::{
     utils::{
         BLOCKED_MARKER_PREFIX, OverwriteDecision, ProviderMessageClass, blocked_marker_text,
         build_final_description, check_overwrite_policy, classify_provider_message, closest_name,
-        default_headers, determine_locale, extract_blocked_reason, format_error_chain,
-        get_ai_block_pattern, image_bytes_to_png_base64, is_model_served,
+        default_headers, extract_blocked_reason, format_error_chain, get_ai_block_pattern,
+        human_text, image_bytes_to_png_base64, is_model_served, merge_ai_block,
     },
 };
 use reqwest::{StatusCode, header::USER_AGENT};
-use std::{borrow::Cow, error::Error, fmt, io::Cursor};
+use std::{error::Error, fmt, io::Cursor};
 use uuid::Uuid;
 
 /// Nothing listens on port 1, so any request aimed here fails instantly with a connection error.
@@ -107,7 +107,7 @@ fn extract_blocked_reason_finds_marker_inside_a_longer_description() {
 fn default_headers_identify_the_client() {
     let headers = default_headers();
 
-    let expected = format!("immich-analyze/{}", env!("CARGO_PKG_VERSION"));
+    let expected = format!("immich-analyze/{}", immich_analyze::VERSION);
     assert_eq!(
         headers.get(USER_AGENT).map(|value| value.to_str().ok()),
         Some(Some(expected.as_str()))
@@ -132,29 +132,6 @@ fn ai_block_pattern_matches_two_blocks_separately() {
     let description = "[AI]\nfirst\n[/AI] between [AI]\nsecond\n[/AI]";
 
     assert_eq!(get_ai_block_pattern().find_iter(description).count(), 2);
-}
-
-#[test]
-fn locale_is_taken_from_the_user_request_when_supported() {
-    let locales = [Cow::Borrowed("en"), Cow::Borrowed("ru")];
-
-    assert_eq!(determine_locale("RU", "en", &locales), "ru");
-    assert_eq!(determine_locale("en", "ru", &locales), "en");
-}
-
-#[test]
-fn locale_falls_back_to_the_system_locale_when_the_request_is_unsupported() {
-    let locales = [Cow::Borrowed("en"), Cow::Borrowed("ru")];
-
-    assert_eq!(determine_locale("de", "ru", &locales), "ru");
-}
-
-#[test]
-fn locale_falls_back_to_english_when_nothing_matches() {
-    let locales = [Cow::Borrowed("en")];
-
-    assert_eq!(determine_locale("", "de", &locales), "en");
-    assert_eq!(determine_locale("fr", "de", &locales), "en");
 }
 
 #[test]
@@ -423,7 +400,7 @@ async fn build_final_description_looks_up_unknown_existing_text() {
     .await;
 
     assert!(
-        matches!(result, Err(AnalysisError::HttpClientError { .. })),
+        matches!(result, Err(AnalysisError::ImmichConnectionError { .. })),
         "a failed lookup must not silently drop the human text"
     );
 }
@@ -450,5 +427,67 @@ async fn overwrite_policy_none_reports_lookup_failures() {
     )
     .await;
 
-    assert!(matches!(result, Err(AnalysisError::HttpClientError { .. })));
+    assert!(matches!(
+        result,
+        Err(AnalysisError::ImmichConnectionError { .. })
+    ));
+}
+
+/// Dollar signs in the AI text are literal, not regex capture-group references.
+#[tokio::test]
+async fn build_final_description_keeps_dollar_signs_when_replacing_a_block() {
+    let description = build_final_description(
+        &analysis("Sign reads $20 off, cost $5, ${name}"),
+        &unreachable_provider(),
+        true,
+        Some("My note\n\n[AI]\nold\n[/AI]".to_owned()),
+        false,
+    )
+    .await
+    .expect("no lookup needed");
+
+    assert_eq!(
+        description,
+        "My note\n\n[AI]\nSign reads $20 off, cost $5, ${name}\n[/AI]"
+    );
+}
+
+#[test]
+fn merge_ai_block_handles_text_only_on_one_side() {
+    assert_eq!(
+        merge_ai_block("[AI]\nold\n[/AI]", "[AI]\nnew\n[/AI]"),
+        "[AI]\nnew\n[/AI]"
+    );
+    assert_eq!(
+        merge_ai_block("[AI]old[/AI]\n\n\nAfter", "[AI]\nnew\n[/AI]"),
+        "[AI]\nnew\n[/AI]\n\nAfter"
+    );
+    assert_eq!(
+        merge_ai_block("  Before  ", "[AI]\nnew\n[/AI]"),
+        "Before\n\n[AI]\nnew\n[/AI]"
+    );
+}
+
+#[test]
+fn human_text_drops_ai_blocks_and_blocked_markers() {
+    assert_eq!(
+        human_text("Trip to Rome\n\n[AI]\nA fountain\n[/AI]\n\nWith Melissa").as_deref(),
+        Some("Trip to Rome\n\nWith Melissa")
+    );
+    assert_eq!(human_text("[AI]\nonly AI\n[/AI]"), None);
+    assert_eq!(
+        human_text(&format!("{BLOCKED_MARKER_PREFIX}: nope (HTTP 400)")),
+        None
+    );
+    assert_eq!(
+        human_text("Just a person's note").as_deref(),
+        Some("Just a person's note")
+    );
+}
+
+#[test]
+fn health_stale_limit_covers_one_ai_request() {
+    use immich_analyze::health::stale_after;
+    assert_eq!(stale_after(30), 120);
+    assert_eq!(stale_after(300), 360);
 }

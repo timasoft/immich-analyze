@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use log::{debug, warn};
+use log::{debug, error, warn};
 use regex::Regex;
 use reqwest::{
     StatusCode,
@@ -16,11 +16,17 @@ use std::{borrow::Cow, error::Error, io::Cursor, sync::OnceLock};
 use strsim::levenshtein;
 use uuid::Uuid;
 
+/// What to do with one asset, decided by [`check_overwrite_policy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverwriteDecision {
+    /// Leave the asset alone (it already has the description the policy asks for).
     Skip,
+    /// Leave the asset alone: the AI provider permanently rejected it earlier.
     SkipBlocked { reason: String },
+    /// Analyze it; the asset has no description worth keeping (or the policy is `all`).
     AnalyzeFresh,
+    /// Analyze it; the asset has this description, which contains no `[AI]` block
+    /// (`missing-ai` policy). The human text is kept and the AI block appended.
     PreserveExisting(String),
 }
 
@@ -59,32 +65,12 @@ pub fn extract_blocked_reason(description: &str) -> Option<String> {
 #[must_use]
 pub fn default_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        USER_AGENT,
-        HeaderValue::from_static(concat!("immich-analyze/", env!("CARGO_PKG_VERSION"))),
-    );
+    // A version string is plain ASCII in practice; fall back to the bare product
+    // name rather than fail if a build was stamped with something unusable.
+    let user_agent = HeaderValue::from_str(&format!("immich-analyze/{}", crate::VERSION))
+        .unwrap_or_else(|_| HeaderValue::from_static("immich-analyze"));
+    headers.insert(USER_AGENT, user_agent);
     headers
-}
-
-/// Get system locale from environment variables
-#[must_use]
-pub fn get_system_locale() -> String {
-    std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .or_else(|_| std::env::var("LANG"))
-        .map_or_else(
-            |_| "en".to_owned(),
-            |locale_str| {
-                locale_str
-                    .split('.')
-                    .next()
-                    .unwrap_or("en")
-                    .split('_')
-                    .next()
-                    .unwrap_or("en")
-                    .to_lowercase()
-            },
-        )
 }
 
 static AI_BLOCK_PATTERN: OnceLock<Regex> = OnceLock::new();
@@ -149,58 +135,63 @@ pub fn image_bytes_to_png_base64(
 
 /// Check overwrite policy and return decision on how to handle the asset.
 ///
+/// Reads the asset once (`GET /api/assets/{id}`) and decides from its description.
+///
 /// # Errors
-/// Returns [`AnalysisError::AssetNotFound`] when the asset does not exist,
-/// and propagates any failure of the underlying description lookups.
+/// Returns [`AnalysisError::AssetNotFound`] when no configured key can see the asset,
+/// and propagates any other lookup failure — except with [`OverwritePolicy::All`], which does
+/// not need the description and treats an inconclusive lookup as "the asset is there".
 pub async fn check_overwrite_policy(
     immich_api_provider: &ApiProvider,
     asset_id: &Uuid,
     overwrite_policy: OverwritePolicy,
 ) -> Result<OverwriteDecision, AnalysisError> {
-    if !immich_api_provider.asset_exists(asset_id).await? {
-        return Err(AnalysisError::AssetNotFound {
-            asset_id: *asset_id,
-        });
-    }
-    match overwrite_policy {
-        OverwritePolicy::All => Ok(OverwriteDecision::AnalyzeFresh),
-        OverwritePolicy::None => {
-            if immich_api_provider.has_description(asset_id).await? {
-                if let Some(desc) = immich_api_provider.get_description(asset_id).await?
-                    && let Some(reason) = extract_blocked_reason(&desc)
-                {
-                    return Ok(OverwriteDecision::SkipBlocked { reason });
-                }
-                return Ok(OverwriteDecision::Skip);
-            }
-            Ok(OverwriteDecision::AnalyzeFresh)
+    let metadata = match immich_api_provider.get_asset_metadata(asset_id).await {
+        Ok(metadata) => metadata,
+        Err(err @ (AnalysisError::AssetNotFound { .. } | AnalysisError::InvalidConfig { .. })) => {
+            return Err(err);
         }
-        OverwritePolicy::MissingAi => match immich_api_provider.get_description(asset_id).await {
-            Ok(Some(desc)) => {
-                if let Some(reason) = extract_blocked_reason(&desc) {
-                    return Ok(OverwriteDecision::SkipBlocked { reason });
-                }
-                if get_ai_block_pattern().is_match(&desc) {
-                    return Ok(OverwriteDecision::Skip);
-                }
-                Ok(OverwriteDecision::PreserveExisting(desc))
-            }
-            Ok(None) => Ok(OverwriteDecision::AnalyzeFresh),
-            Err(err) => Err(err),
-        },
+        Err(err) if overwrite_policy == OverwritePolicy::All => {
+            warn!(
+                "Could not read asset {asset_id}, assuming it exists: {}",
+                err.user_message()
+            );
+            return Ok(OverwriteDecision::AnalyzeFresh);
+        }
+        Err(err) => return Err(err),
+    };
+
+    let description = metadata.description();
+    if let Some(reason) = description.and_then(extract_blocked_reason)
+        && overwrite_policy != OverwritePolicy::All
+    {
+        return Ok(OverwriteDecision::SkipBlocked { reason });
     }
+
+    Ok(match (overwrite_policy, description) {
+        (OverwritePolicy::All, _) | (_, None) => OverwriteDecision::AnalyzeFresh,
+        (OverwritePolicy::None, Some(_)) => OverwriteDecision::Skip,
+        (OverwritePolicy::MissingAi, Some(desc)) if get_ai_block_pattern().is_match(desc) => {
+            OverwriteDecision::Skip
+        }
+        (OverwritePolicy::MissingAi, Some(desc)) => {
+            OverwriteDecision::PreserveExisting(desc.to_owned())
+        }
+    })
 }
 
 /// Builds the description to store for an asset.
 ///
-/// The AI text is wrapped in `[AI]...[/AI]` markers unless `disable_ai_wrapper` is set. When
-/// `preserve_human` is set, an existing `[AI]...[/AI]` block is replaced in place, keeping any
-/// surrounding human-written text; if the existing text contains no AI block, the new block is
-/// appended instead.
+/// The AI text is wrapped in `[AI]...[/AI]` markers unless `disable_ai_wrapper` is set, in
+/// which case the plain AI text replaces the whole description. When `keep_human_text` is set
+/// (see [`crate::config::ProcessingContext::keeps_human_text`]), an existing `[AI]...[/AI]`
+/// block is replaced in place, keeping any surrounding human-written text; if the existing text
+/// contains no AI block, the new block is appended instead. Without it the stored description
+/// is just the AI block.
 ///
 /// `existing_description` is the description the caller already knows about. `None` means
-/// "unknown", not "empty": with `preserve_human` set this function then looks the description up
-/// itself via [`ApiProvider::get_description`].
+/// "unknown", not "empty": with `keep_human_text` set this function then looks the description
+/// up itself via [`ApiProvider::get_description`].
 ///
 /// # Errors
 /// Returns every error [`ApiProvider::get_description`] can return:
@@ -209,7 +200,7 @@ pub async fn check_overwrite_policy(
 pub async fn build_final_description(
     analysis: &ImageAnalysisResult,
     immich_api_provider: &ApiProvider,
-    preserve_human: bool,
+    keep_human_text: bool,
     existing_description: Option<String>,
     disable_ai_wrapper: bool,
 ) -> Result<String, AnalysisError> {
@@ -219,7 +210,7 @@ pub async fn build_final_description(
 
     let ai_wrapped = format!("[AI]\n{}\n[/AI]", analysis.description.trim());
 
-    if !preserve_human {
+    if !keep_human_text {
         return Ok(ai_wrapped);
     }
 
@@ -230,7 +221,7 @@ pub async fn build_final_description(
             .await
         {
             Ok(Some(desc)) => desc,
-            Ok(None) => ai_wrapped.clone(),
+            Ok(None) => return Ok(ai_wrapped),
             Err(err) => {
                 warn!(
                     "Failed to get existing description for asset {}, cannot preserve human text: {}",
@@ -241,51 +232,58 @@ pub async fn build_final_description(
         },
     };
 
-    let re = get_ai_block_pattern();
-    if re.is_match(&existing) {
-        Ok(re
-            .replace(&existing, format!("\n{ai_wrapped}\n"))
-            .trim()
-            .to_owned())
-    } else {
-        Ok(format!("{}\n\n{}", existing.trim(), ai_wrapped))
-    }
+    Ok(merge_ai_block(&existing, &ai_wrapped))
 }
 
+/// Puts `ai_block` in place of the first `[AI]...[/AI]` block of `existing`, or after it.
+///
+/// The block goes after the existing text when that has no AI block. The text around the block is kept verbatim apart from
+/// surrounding whitespace, and the parts are separated by one blank line.
+///
+/// The block is spliced in by position rather than through a regex replacement, so `$` in the
+/// AI text (`"costs $20"`) is never read as a capture-group reference.
 #[must_use]
-pub fn determine_locale(
-    user_lang: &str,
-    system_locale: &str,
-    available_locales: &[Cow<'_, str>],
-) -> String {
-    if !user_lang.is_empty() {
-        let user_locale_lower = user_lang.to_lowercase();
-
-        if available_locales
-            .iter()
-            .any(|loc| loc.as_ref().eq_ignore_ascii_case(&user_locale_lower))
-        {
-            return user_locale_lower;
-        }
-
-        let available_locales_str = available_locales.join(", ");
-        eprintln!(
-            "{}",
-            rust_i18n::t!(
-                "autodetect.locale_not_supported",
-                locale = user_locale_lower,
-                available = available_locales_str
+pub fn merge_ai_block(existing: &str, ai_block: &str) -> String {
+    let (before, after) = get_ai_block_pattern()
+        .find(existing)
+        .map_or((existing, ""), |found| {
+            (
+                existing.get(..found.start()).unwrap_or_default(),
+                existing.get(found.end()..).unwrap_or_default(),
             )
-        );
-    }
+        });
+    [before.trim(), ai_block, after.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
 
-    if available_locales
-        .iter()
-        .any(|loc| loc.as_ref().eq_ignore_ascii_case(system_locale))
-    {
-        return system_locale.to_owned();
+/// The human-written part of a stored description: every `[AI]...[/AI]` block and every line
+/// carrying a [`BLOCKED_MARKER_PREFIX`] marker removed. `None` when nothing is left.
+///
+/// Descriptions written with `--disable-ai-wrapper` cannot be told apart from human text and
+/// are returned unchanged (apart from blocked-marker lines).
+#[must_use]
+pub fn human_text(description: &str) -> Option<String> {
+    let kept = get_ai_block_pattern()
+        .split(description)
+        .flat_map(str::lines)
+        .filter(|line| !line.contains(BLOCKED_MARKER_PREFIX))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Collapse the blank lines left behind by removed blocks.
+    let collapsed = kept
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(collapsed)
     }
-    "en".to_owned()
 }
 
 /// Validates argument combinations, reporting conflicts to the user.
@@ -294,18 +292,58 @@ pub fn determine_locale(
 /// Returns an error when `--combined` and `--monitor` are requested at the same time.
 pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
     if args.combined && args.monitor {
-        eprintln!("{}", rust_i18n::t!("error.incompatible_flags"));
-        eprintln!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
-        eprintln!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
+        error!("{}", rust_i18n::t!("error.incompatible_flags"));
+        error!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
+        error!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
         Err("incompatible flags".into())
     } else {
-        if args.disable_ai_wrapper
-            && args.effective_overwrite_policy() == OverwritePolicy::MissingAi
-        {
-            println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+        let policy = args.effective_overwrite_policy();
+        if args.disable_ai_wrapper && policy == OverwritePolicy::MissingAi {
+            warn!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+        }
+        if args.preserve_human && policy == OverwritePolicy::None {
+            warn!(
+                "{}",
+                rust_i18n::t!("warning.preserve_human_with_policy_none")
+            );
         }
         Ok(())
     }
+}
+
+/// Initializes the global logger.
+///
+/// Every line is prefixed with a local timestamp with UTC offset (millisecond precision),
+/// e.g. `2026-11-28 16:40:12.345 -05:00 INFO  message`. The time zone comes from `TZ` (or
+/// `/etc/localtime`), falling back to UTC. `debug`/`trace` lines also name the emitting module.
+///
+/// Output goes to stdout. The level filter is read from `RUST_LOG` and defaults to `info`, so
+/// the user-facing progress messages are shown without any configuration.
+pub fn init_logger() {
+    use std::io::Write as _;
+
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .target(env_logger::Target::Stdout)
+        .format(|buf, record| {
+            let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
+            let style = buf.default_level_style(record.level());
+            let level = record.level();
+            if level <= log::Level::Info {
+                writeln!(
+                    buf,
+                    "{timestamp} {style}{level:<5}{style:#} {}",
+                    record.args()
+                )
+            } else {
+                writeln!(
+                    buf,
+                    "{timestamp} {style}{level:<5}{style:#} [{}] {}",
+                    record.target(),
+                    record.args()
+                )
+            }
+        })
+        .init();
 }
 
 /// Format the full error chain (including `source()`) so that serde field names

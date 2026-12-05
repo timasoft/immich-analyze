@@ -1,4 +1,5 @@
 use crate::{
+    args::ThumbnailSize,
     config::ProcessingContext,
     error::AnalysisError,
     health::mark_activity,
@@ -6,31 +7,48 @@ use crate::{
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
     prompt_enricher::enrich_prompt_if_needed,
+    slots::{Lane, Slots},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
-use std::sync::Arc;
+use log::info;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// Runs one batch asset: checks the overwrite policy first and downloads the thumbnail only
+/// when the asset is going to be analyzed, so skipped assets cost a single metadata request.
 async fn process_asset_with_existing_check(
     ctx: &ProcessingContext<'_>,
-    image_data: Bytes,
     asset_id: Uuid,
+    thumbnail_size: ThumbnailSize,
+    progress: &Mutex<Indicator>,
 ) -> Result<ImageAnalysisResult, AnalysisError> {
-    match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy).await? {
-        OverwriteDecision::Skip => Err(AnalysisError::AlreadyProcessed { asset_id }),
-        OverwriteDecision::SkipBlocked { reason } => {
-            Err(AnalysisError::PermanentlyRejected { asset_id, reason })
-        }
-        OverwriteDecision::AnalyzeFresh => process_asset(ctx, image_data, asset_id, None).await,
-        OverwriteDecision::PreserveExisting(desc) => {
-            process_asset(ctx, image_data, asset_id, Some(desc)).await
-        }
-    }
+    let existing_description =
+        match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy)
+            .await?
+        {
+            OverwriteDecision::Skip => return Err(AnalysisError::AlreadyProcessed { asset_id }),
+            OverwriteDecision::SkipBlocked { reason } => {
+                return Err(AnalysisError::PermanentlyRejected { asset_id, reason });
+            }
+            OverwriteDecision::AnalyzeFresh => None,
+            OverwriteDecision::PreserveExisting(desc) => Some(desc),
+        };
+
+    let image_data = ctx
+        .immich_api_provider
+        .get_thumbnail_bytes(&asset_id, thumbnail_size)
+        .await?;
+    progress.lock().await.set_message(&rust_i18n::t!(
+        "progress.processing",
+        asset_id = ctx.immich_api_provider.asset_label(&asset_id)
+    ));
+
+    process_asset(ctx, image_data, asset_id, existing_description).await
 }
 
 async fn process_asset(
@@ -64,7 +82,7 @@ async fn process_asset(
     let final_description = build_final_description(
         &analysis,
         ctx.immich_api_provider,
-        ctx.preserve_human,
+        ctx.keeps_human_text(),
         existing_description,
         ctx.disable_ai_wrapper,
     )
@@ -84,50 +102,52 @@ async fn process_asset(
     Ok(analysis)
 }
 
+/// Processes `assets` with at most `args.max_concurrent` in flight.
 pub async fn process_assets_concurrently(
     assets: Vec<AssetRef>,
     immich_api_provider: &ApiProvider,
     args: &crate::args::Args,
-    locale: &str,
     progress: Arc<Mutex<Indicator>>,
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
+    process_assets_concurrently_with_slots(
+        assets,
+        immich_api_provider,
+        args,
+        progress,
+        host_manager,
+        None,
+    )
+    .await
+}
+
+/// Like [`process_assets_concurrently`], but every asset first waits for a [`Lane::Batch`] slot
+/// from `slots`.
+///
+/// Combined mode shares one [`Slots`] between the batch pass and the monitor, so both together
+/// stay within `--max-concurrent` and take turns when both have work.
+pub async fn process_assets_concurrently_with_slots(
+    assets: Vec<AssetRef>,
+    immich_api_provider: &ApiProvider,
+    args: &crate::args::Args,
+    progress: Arc<Mutex<Indicator>>,
+    host_manager: Arc<HostManager>,
+    slots: Option<Arc<Slots>>,
+) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
+        let asset_slots = slots.clone();
         let prompt = args.prompt.clone();
         let progress_clone = Arc::clone(&progress);
-        let lang = locale.to_owned();
         let overwrite_policy = args.effective_overwrite_policy();
         let asset_id = asset.id;
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
-            rust_i18n::set_locale(&lang);
-            mark_activity();
-            let thumbnail_data = match immich_api_provider
-                .clone()
-                .get_thumbnail_bytes(&asset_id, args.thumbnail_size)
-                .await
-            {
-                Ok(thumbnail_data) => thumbnail_data,
-                Err(err) => {
-                    let failed_asset_id = asset_id.to_string();
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.error",
-                            asset_id = failed_asset_id,
-                            error = err.user_message()
-                        ));
-
-                    return (failed_asset_id, Err(err));
-                }
+            let _permit = match asset_slots {
+                Some(shared) => Some(shared.acquire(Lane::Batch).await),
+                None => None,
             };
-            progress_clone
-                .lock()
-                .await
-                .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
-
+            mark_activity();
             let ctx = ProcessingContext::new(
                 immich_api_provider,
                 &prompt,
@@ -136,33 +156,31 @@ pub async fn process_assets_concurrently(
                 args.enrich_prompt,
                 args.preserve_human,
                 args.disable_ai_wrapper,
-            );
+            )
+            .with_tag_limit(args.limit_tags);
 
-            let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
-            match &result {
+            let result = process_asset_with_existing_check(
+                &ctx,
+                asset_id,
+                args.thumbnail_size,
+                &progress_clone,
+            )
+            .await;
+            let label = immich_api_provider.asset_label(&asset_id);
+            let message = match &result {
+                Ok(_) => rust_i18n::t!("progress.finished", asset_id = label),
                 Err(
                     AnalysisError::AlreadyProcessed { .. }
                     | AnalysisError::AssetNotFound { .. }
                     | AnalysisError::PermanentlyRejected { .. },
-                ) => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_dec_total(&rust_i18n::t!(
-                            "progress.skipped",
-                            asset_id = asset_id
-                        ));
-                }
-                _ => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.finished",
-                            asset_id = asset_id
-                        ));
-                }
-            }
+                ) => rust_i18n::t!("progress.skipped", asset_id = label),
+                Err(err) => rust_i18n::t!(
+                    "progress.error",
+                    asset_id = label,
+                    error = err.user_message()
+                ),
+            };
+            progress_clone.lock().await.set_message_and_inc(&message);
             (asset_id.to_string(), result)
         }
     }))
@@ -171,12 +189,67 @@ pub async fn process_assets_concurrently(
     .await
 }
 
+/// Outcome counts for one Immich key (or the whole run).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RunCounts {
+    pub successful: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub blocked: u32,
+}
+
+impl RunCounts {
+    /// Adds one result in `category` (`success`, `failed`, `skipped` or `blocked`).
+    pub const fn record(&mut self, category: &str) {
+        match category.as_bytes() {
+            b"success" => self.successful = self.successful.saturating_add(1),
+            b"failed" => self.failed = self.failed.saturating_add(1),
+            b"skipped" => self.skipped = self.skipped.saturating_add(1),
+            b"blocked" => self.blocked = self.blocked.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        [self.successful, self.failed, self.skipped, self.blocked]
+            .into_iter()
+            .map(u64::from)
+            .sum()
+    }
+}
+
+/// Tallies batch results per owning Immich user (see [`ApiProvider::asset_owner_label`]).
+/// Empty with a single key, where the overall statistics already say everything.
+#[must_use]
+pub fn counts_per_owner(
+    results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
+    immich_api_provider: &ApiProvider,
+) -> BTreeMap<String, RunCounts> {
+    let mut per_owner: BTreeMap<String, RunCounts> = BTreeMap::new();
+    for (asset_id, result) in results {
+        let Some(owner) = Uuid::parse_str(asset_id)
+            .ok()
+            .and_then(|id| immich_api_provider.asset_owner_label(&id))
+        else {
+            continue;
+        };
+        let category = match result {
+            Ok(_) => "success",
+            Err(err) => handle_error_result(asset_id, err).0,
+        };
+        per_owner.entry(owner).or_default().record(category);
+    }
+    per_owner
+}
+
 pub fn display_results(
     results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
     use_sorting: bool,
+    immich_api_provider: &ApiProvider,
 ) {
-    println!("{}", rust_i18n::t!("main.analysis_results"));
-    println!("{}", "-".repeat(31));
+    info!("{}", rust_i18n::t!("main.analysis_results"));
+    info!("{}", "-".repeat(31));
     let mut successful = 0_u32;
     let mut failed = 0_u32;
     let mut skipped = 0_u32;
@@ -211,9 +284,29 @@ pub fn display_results(
         output_lines.sort();
     }
     for line in output_lines {
-        println!("{line}");
+        info!("{line}");
     }
     print_statistics(successful, failed, skipped, blocked);
+    print_owner_statistics(&counts_per_owner(results, immich_api_provider));
+}
+
+/// One summary line per Immich key, e.g.
+/// `Melissa Marks: 812 successful, 3 failed, 0 skipped, 0 blocked (815 total)`.
+fn print_owner_statistics(per_owner: &BTreeMap<String, RunCounts>) {
+    if per_owner.is_empty() {
+        return;
+    }
+    info!("Per Immich key:");
+    for (owner, counts) in per_owner {
+        info!(
+            "  {owner}: {} successful, {} failed, {} skipped, {} blocked ({} total)",
+            counts.successful,
+            counts.failed,
+            counts.skipped,
+            counts.blocked,
+            counts.total()
+        );
+    }
 }
 
 fn handle_error_result(asset_id: &str, error: &AnalysisError) -> (&'static str, String) {
@@ -268,43 +361,43 @@ fn handle_error_result(asset_id: &str, error: &AnalysisError) -> (&'static str, 
 fn print_statistics(successful: u32, failed: u32, skipped: u32, blocked: u32) {
     #[expect(clippy::arithmetic_side_effects)]
     let total = u64::from(successful) + u64::from(failed) + u64::from(skipped) + u64::from(blocked);
-    println!("{}", rust_i18n::t!("main.statistics"));
-    println!(
+    info!("{}", rust_i18n::t!("main.statistics"));
+    info!(
         "{}",
         rust_i18n::t!("main.successful", count = successful.to_string())
     );
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.failed", count = failed.to_string())
     );
     if skipped > 0 {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("main.skipped", count = skipped.to_string())
         );
     }
     if blocked > 0 {
-        println!(
+        info!(
             "{}",
             rust_i18n::t!("main.blocked", count = blocked.to_string())
         );
-        println!("{}", rust_i18n::t!("main.blocked_hint"));
+        info!("{}", rust_i18n::t!("main.blocked_hint"));
     }
-    println!(
+    info!(
         "{}",
         rust_i18n::t!("main.total_processed", count = total.to_string())
     );
-    println!("{}", rust_i18n::t!("main.asset_descriptions_updated"));
+    info!("{}", rust_i18n::t!("main.asset_descriptions_updated"));
     if failed > 0 {
         print_error_recommendations();
     }
 }
 
 fn print_error_recommendations() {
-    println!("{}", rust_i18n::t!("main.error_recommendations"));
-    println!("• {}", rust_i18n::t!("recommendation.check_service_status"));
-    println!("• {}", rust_i18n::t!("recommendation.check_file_sizes"));
-    println!("• {}", rust_i18n::t!("recommendation.reduce_concurrency"));
-    println!("• {}", rust_i18n::t!("recommendation.use_monitor_mode"));
-    println!("• {}", rust_i18n::t!("recommendation.check_ai_servers"));
+    info!("{}", rust_i18n::t!("main.error_recommendations"));
+    info!("• {}", rust_i18n::t!("recommendation.check_service_status"));
+    info!("• {}", rust_i18n::t!("recommendation.check_file_sizes"));
+    info!("• {}", rust_i18n::t!("recommendation.reduce_concurrency"));
+    info!("• {}", rust_i18n::t!("recommendation.use_monitor_mode"));
+    info!("• {}", rust_i18n::t!("recommendation.check_ai_servers"));
 }

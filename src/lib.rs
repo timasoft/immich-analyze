@@ -20,6 +20,7 @@
 
 pub mod args;
 pub mod asset_processing;
+pub mod circuit_breaker;
 pub mod config;
 pub mod error;
 pub mod health;
@@ -28,6 +29,17 @@ pub mod immich_api;
 pub mod monitor;
 pub mod progress;
 pub mod prompt_enricher;
+pub mod slots;
 pub mod utils;
+
+/// Version of this build, as shown by `--version` and sent in the User-Agent header.
+///
+/// Release builds take it from the git tag, passed in at compile time as
+/// `IMMICH_ANALYZE_VERSION` (e.g. `1.3.2`) by the Docker build. Without it (a local
+/// `cargo build`), it falls back to the Cargo package version with a `-dev` suffix.
+pub const VERSION: &str = match option_env!("IMMICH_ANALYZE_VERSION") {
+    Some(version) => version,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
 
 rust_i18n::i18n!("locales", fallback = "en");

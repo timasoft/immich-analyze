@@ -36,8 +36,6 @@ fn explicit_values_override_defaults() {
         "3",
         "--model-name",
         "custom-model",
-        "--lang",
-        "ru",
     ]);
 
     assert!(args.monitor);
@@ -51,7 +49,6 @@ fn explicit_values_override_defaults() {
     assert_eq!(args.max_image_size, 1024);
     assert_eq!(args.max_retries, 3);
     assert_eq!(args.model_name, "custom-model");
-    assert_eq!(args.lang, "ru");
 }
 
 #[test]
@@ -123,9 +120,8 @@ fn monitor_config_is_derived_from_args() {
         "all",
     ]);
 
-    let config = MonitorConfig::from_args(&args, "ru");
+    let config = MonitorConfig::from_args(&args);
 
-    assert_eq!(config.lang, "ru");
     assert_eq!(config.overwrite_policy, OverwritePolicy::All);
     assert_eq!(config.api_poll_interval, 7);
     assert!(config.enrich_prompt);
@@ -138,8 +134,28 @@ fn monitor_config_is_derived_from_args() {
 fn monitor_config_keeps_the_disabled_ai_wrapper_flag() {
     let args = parse(&["--monitor", "--disable-ai-wrapper"]);
 
-    let config = MonitorConfig::from_args(&args, "en");
+    let config = MonitorConfig::from_args(&args);
 
     assert!(config.disable_ai_wrapper);
     assert!(!config.preserve_human);
+}
+
+/// With no `--thumbnail-size`, the small `thumbnail` rendition is used, keeping AI payloads small.
+#[test]
+fn thumbnail_size_defaults_to_thumbnail() {
+    let args = parse(&[]);
+    assert_eq!(args.thumbnail_size, ThumbnailSize::Thumbnail);
+    assert_eq!(ThumbnailSize::default(), ThumbnailSize::Thumbnail);
+}
+
+#[test]
+fn tag_limit_defaults_to_300_and_reaches_the_monitor_config() {
+    assert_eq!(MonitorConfig::from_args(&parse(&[])).tag_limit, 300);
+    for value in [0, 42] {
+        let args = parse(&["--limit-tags", &value.to_string()]);
+
+        assert_eq!(args.limit_tags, value);
+        assert_eq!(MonitorConfig::from_args(&args).tag_limit, value);
+    }
+    assert!(try_parse(&["--limit-tags", "-1"]).is_err());
 }

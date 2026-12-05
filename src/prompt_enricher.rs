@@ -1,7 +1,13 @@
-use crate::config::ProcessingContext;
-use chrono::{Datelike as _, NaiveDate};
-use log::warn;
+use crate::{config::ProcessingContext, utils::human_text};
+use chrono::{Datelike as _, Month, NaiveDate};
+use log::{debug, warn};
 use uuid::Uuid;
+
+/// Default for [`PromptContext::tag_limit`] and `--limit-tags`, in characters.
+pub const DEFAULT_TAG_LIMIT: usize = 300;
+
+/// Placed between tags in the prompt; counts toward the tag limit.
+const TAG_SEPARATOR: &str = ", ";
 
 pub struct PromptContext {
     pub base_prompt: String,
@@ -21,6 +27,9 @@ pub struct PromptContext {
     pub asset_type: Option<String>,
     pub people: Vec<(String, Option<u32>)>,
     pub tags: Vec<String>,
+    /// Maximum characters of joined tag text in the prompt, see
+    /// [`PromptContext::selected_tags`]. `0` includes every tag unfiltered.
+    pub tag_limit: usize,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub mime_type: Option<String>,
@@ -47,6 +56,7 @@ impl PromptContext {
             asset_type: None,
             people: Vec::new(),
             tags: Vec::new(),
+            tag_limit: DEFAULT_TAG_LIMIT,
             width: None,
             height: None,
             mime_type: None,
@@ -134,6 +144,46 @@ impl PromptContext {
         self
     }
 
+    /// Sets the maximum characters of joined tag text; `0` disables filtering and the limit.
+    #[must_use]
+    pub const fn with_tag_limit(mut self, tag_limit: usize) -> Self {
+        self.tag_limit = tag_limit;
+        self
+    }
+
+    /// Returns the tags that go into the prompt, in their original order.
+    ///
+    /// With a non-zero [`PromptContext::tag_limit`], tags that are entirely a date
+    /// (`2024-03-15` or `2024/March`) are dropped first. Whole tags are then taken while the
+    /// joined text, separators included, stays within the limit in characters (not bytes). A
+    /// tag that does not fit is skipped and later, shorter tags can still be taken. Tags are
+    /// never cut. With a limit of `0`, every tag is returned.
+    #[must_use]
+    pub fn selected_tags(&self) -> Vec<&str> {
+        let all_tags = self.tags.iter().map(String::as_str);
+        if self.tag_limit == 0 {
+            return all_tags.collect();
+        }
+
+        let mut selected = Vec::new();
+        let mut used = 0_usize;
+        for tag in all_tags.filter(|tag| !is_date_tag(tag)) {
+            let separator = if selected.is_empty() {
+                0
+            } else {
+                TAG_SEPARATOR.chars().count()
+            };
+            let needed = used
+                .saturating_add(separator)
+                .saturating_add(tag.chars().count());
+            if needed <= self.tag_limit {
+                selected.push(tag);
+                used = needed;
+            }
+        }
+        selected
+    }
+
     #[must_use]
     pub fn with_resolution(mut self, width: Option<i32>, height: Option<i32>) -> Self {
         self.width = width.and_then(|w| u32::try_from(w).ok());
@@ -194,8 +244,9 @@ impl PromptContext {
             context_parts.push(format!("People: {}", people_str.join(", ")));
         }
 
-        if !self.tags.is_empty() {
-            context_parts.push(format!("Tags: {}", self.tags.join(", ")));
+        let tags = self.selected_tags();
+        if !tags.is_empty() {
+            context_parts.push(format!("Tags: {}", tags.join(TAG_SEPARATOR)));
         }
 
         if let Some(make) = &self.camera_make {
@@ -250,8 +301,37 @@ impl PromptContext {
     }
 }
 
+/// Returns `true` if the whole tag is a calendar date: `YYYY-MM-DD` (e.g. `2024-03-15`) or
+/// `YYYY/MonthName` (e.g. `2024/March`, full English month name, any letter case).
+///
+/// Tags that only contain a date or year as part of other text do not match.
+fn is_date_tag(tag: &str) -> bool {
+    let is_digits = |part: &str, len: usize| {
+        part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+
+    if let Some((year, month)) = tag.split_once('/') {
+        // `Month` also parses abbreviations, so compare against the full name.
+        return is_digits(year, 4)
+            && month
+                .parse::<Month>()
+                .is_ok_and(|parsed| parsed.name().eq_ignore_ascii_case(month));
+    }
+
+    // chrono also accepts unpadded numbers and signs, so check the exact shape first.
+    let mut parts = tag.split('-');
+    let shape_matches = [4, 2, 2]
+        .into_iter()
+        .all(|len| parts.next().is_some_and(|part| is_digits(part, len)))
+        && parts.next().is_none();
+    shape_matches && NaiveDate::parse_from_str(tag, "%Y-%m-%d").is_ok()
+}
+
 /// Computes age at the time the photo was taken.
-fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u32> {
+///
+/// A February 29 birthday counts as March 1 in non-leap years.
+#[must_use]
+pub fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u32> {
     let birth = NaiveDate::parse_from_str(birth_date?, "%Y-%m-%d").ok()?;
     let photo_str = photo_date?;
     let photo = if photo_str.len() >= 10 {
@@ -261,7 +341,9 @@ fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u
     };
 
     let age_years = photo.year().checked_sub(birth.year())?;
-    let birthday_this_year = birth.with_year(photo.year())?;
+    let birthday_this_year = birth
+        .with_year(photo.year())
+        .or_else(|| NaiveDate::from_ymd_opt(photo.year(), 3, 1))?;
     if photo < birthday_this_year {
         u32::try_from(age_years.checked_sub(1)?).ok()
     } else {
@@ -306,6 +388,7 @@ pub async fn enrich_prompt_if_needed(
                 .with_file_info(metadata.original_file_name, metadata.r#type)
                 .with_people(people_with_ages)
                 .with_tags(tag_values)
+                .with_tag_limit(ctx.tag_limit)
                 .with_resolution(metadata.width, metadata.height)
                 .with_mime_type(metadata.original_mime_type);
 
@@ -337,9 +420,23 @@ pub async fn enrich_prompt_if_needed(
                     )
                     .with_rating(exif.rating)
                     .with_time_zone(exif.time_zone)
-                    .with_exif_description(exif.description);
+                    // Only the human-written part: feeding the previous `[AI]` answer (or a
+                    // blocked marker) back in makes re-analysis echo the old description.
+                    .with_exif_description(exif.description.as_deref().and_then(human_text));
             } else {
                 context = context.with_created_at(metadata.file_created_at);
+            }
+
+            let dropped = context
+                .tags
+                .len()
+                .saturating_sub(context.selected_tags().len());
+            if dropped > 0 {
+                debug!(
+                    "Asset {asset_id}: dropped {dropped} of {} tags from the prompt (limit: {} characters)",
+                    context.tags.len(),
+                    context.tag_limit
+                );
             }
 
             Some(context.build_enriched_prompt())
