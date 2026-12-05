@@ -10,6 +10,7 @@ use immich_analyze::{
     immich_api::ApiProvider,
     monitor,
     progress::Indicator,
+    status,
     utils::{
         default_headers, determine_locale, format_error_chain, get_system_locale, validate_args,
     },
@@ -41,6 +42,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let health_port = args.health_port;
     tokio::spawn(async move {
         health::start_health_server(health_port).await;
+    });
+
+    // Optional status web page
+    let status_bind = args.status_bind.clone();
+    let status_port = args.status_port;
+    let status_immich_url = args.immich_api_url.clone();
+    tokio::spawn(async move {
+        status::start_status_server(status_bind, status_port, status_immich_url).await;
     });
 
     // Create data access based on mode
@@ -200,6 +209,7 @@ async fn run_batch_mode(
     locale: &str,
     host_manager: Arc<HostManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    status::set_batch_listing();
     let assets = immich_api_provider.get_assets().await?;
 
     println!(
@@ -228,6 +238,7 @@ async fn run_batch_mode(
         OverwritePolicy::None => {}
     }
 
+    status::set_batch_total(assets.len() as u64);
     let progress = Arc::new(tokio::sync::Mutex::new(Indicator::new(
         assets.len() as u64,
         &rust_i18n::t!("progress.processing_complete"),

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>immich-analyze</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #4250af; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --card: #1a1f26; --text: #e6e9ef; --muted: #98a2b3; --line: #2a313b;
+            --accent: #8f9cf5; --ok: #66bb6a; --warn: #ffb74d; --bad: #ef5350; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 28px 0 10px; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .bar { height: 12px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 12px 0 8px; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .6s; }
+  .big { font-size: 28px; font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+  .thumb { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: var(--line); display: block; }
+  .item { display: grid; grid-template-columns: 160px 1fr; gap: 14px; align-items: start; }
+  .item + .item { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+  .desc { white-space: pre-line; margin: 6px 0 0; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; }
+  .described { color: var(--ok); } .blocked { color: var(--warn); } .failed { color: var(--bad); }
+  a { color: var(--accent); }
+  .empty { color: var(--muted); font-style: italic; }
+  @media (max-width: 600px) { .item { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>immich-analyze</h1>
+    <span class="muted" id="updated"></span>
+  </header>
+
+  <section class="card" style="margin-top:16px">
+    <div class="big" id="progress-text">…</div>
+    <div class="bar"><div id="progress-bar"></div></div>
+    <div class="muted" id="progress-detail"></div>
+    <div class="stats">
+      <div class="stat"><span data-i18n="rate"></span><b id="rate">–</b></div>
+      <div class="stat"><span data-i18n="eta"></span><b id="eta">–</b></div>
+      <div class="stat"><span data-i18n="described"></span><b id="described">–</b></div>
+      <div class="stat"><span data-i18n="skipped"></span><b id="skipped">–</b></div>
+      <div class="stat"><span data-i18n="blocked"></span><b id="blocked">–</b></div>
+      <div class="stat"><span data-i18n="failed"></span><b id="failed">–</b></div>
+      <div class="stat"><span data-i18n="uptime"></span><b id="uptime">–</b></div>
+    </div>
+  </section>
+
+  <h2 data-i18n="running"></h2>
+  <div class="grid" id="running"></div>
+
+  <h2 data-i18n="recent"></h2>
+  <div class="card" id="recent"></div>
+</main>
+<script>
+const STRINGS = {
+  en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
+        blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", monitor: "new assets (monitor)",
+        nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
+        open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
+        units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
+  fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
+        blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", monitor: "nouvelles photos (surveillance)",
+        nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
+        open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
+        units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
+  ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
+        blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", monitor: "новые файлы (мониторинг)",
+        nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
+        open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
+        units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
+};
+const lang = (navigator.language || "en").slice(0, 2);
+const T = STRINGS[lang] || STRINGS.en;
+const fmt = new Intl.NumberFormat(lang);
+const pctFmt = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = T[el.dataset.i18n]; });
+
+const $ = id => document.getElementById(id);
+function duration(seconds) {
+  seconds = Math.max(0, Math.round(seconds));
+  const d = Math.floor(seconds / 86400), h = Math.floor(seconds % 86400 / 3600),
+        m = Math.floor(seconds % 3600 / 60), s = seconds % 60;
+  const [ud, uh, um, us] = T.units;
+  if (d) return `${d} ${ud} ${h} ${uh}`;
+  if (h) return `${h} ${uh} ${m} ${um}`;
+  if (m) return `${m} ${um}`;
+  return `${s} ${us}`;
+}
+function el(tag, attrs = {}, text) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function thumb(item) {
+  if (!item.has_thumbnail) return el("div", { class: "thumb" });
+  return el("img", { class: "thumb", loading: "lazy", alt: "", src: `thumbnail/${item.asset_id}` });
+}
+function link(data, assetId) {
+  if (!data.immich_url) return el("span", { class: "muted" }, assetId);
+  return el("a", { href: `${data.immich_url}/photos/${assetId}`, target: "_blank", rel: "noopener" }, T.open);
+}
+
+function render(data) {
+  const b = data.batch, m = data.monitor;
+  if (b.total != null) {
+    const pct = b.total ? Math.min(100, 100 * b.done / b.total) : 100;
+    $("progress-text").textContent = `${fmt.format(b.done)} ${T.of} ${fmt.format(b.total)} · ${pctFmt.format(pct)} %`;
+    document.title = `${pctFmt.format(pct)} % · immich-analyze`;
+    $("progress-bar").style.width = `${pct}%`;
+    $("progress-detail").textContent = b.remaining ? `${fmt.format(b.remaining)} ${T.left}` : T.done;
+  } else {
+    $("progress-text").textContent = b.listing ? T.listing : T.noBatch;
+    $("progress-bar").style.width = "0";
+    $("progress-detail").textContent = "";
+  }
+  const monitorTotal = m.described + m.skipped + m.blocked + m.failed;
+  if (monitorTotal) $("progress-detail").textContent += ` · ${fmt.format(m.described)} ${T.monitor}`;
+  $("rate").textContent = fmt.format(data.rate_per_hour);
+  $("eta").textContent = data.eta_seconds == null ? "–"
+    : new Date((data.now + data.eta_seconds) * 1000).toLocaleString(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+      + ` (${duration(data.eta_seconds)})`;
+  for (const key of ["described", "skipped", "blocked", "failed"]) $(key).textContent = fmt.format(b[key] + m[key]);
+  $("uptime").textContent = duration(data.now - data.started_at);
+
+  const running = $("running");
+  running.replaceChildren();
+  if (!data.running.length) running.append(el("p", { class: "empty" }, T.nothingRunning));
+  for (const item of data.running) {
+    const card = el("div", { class: "card" });
+    card.append(thumb(item), el("div", { class: "muted" }, `${T.since} ${duration(data.now - item.started_at)}`), link(data, item.asset_id));
+    running.append(card);
+  }
+
+  const recent = $("recent");
+  recent.replaceChildren();
+  if (!data.recent.length) recent.append(el("p", { class: "empty" }, T.nothingRecent));
+  for (const item of data.recent) {
+    const row = el("div", { class: "item" });
+    const kind = item.outcome.kind;
+    const info = el("div");
+    const head = el("div");
+    head.append(el("span", { class: `badge ${kind}` }, T.outcome[kind] || kind),
+      el("span", { class: "muted" }, ` ${new Date(item.finished_at * 1000).toLocaleTimeString(lang)} · ${T.took} ${duration(item.finished_at - item.started_at)} · `),
+      link(data, item.asset_id));
+    info.append(head, el("p", { class: "desc" }, item.outcome.detail || ""));
+    row.append(thumb(item), info);
+    recent.append(row);
+  }
+  $("updated").textContent = `${T.updated} ${new Date(data.now * 1000).toLocaleTimeString(lang)}`;
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("api/status", { cache: "no-store" });
+    render(await response.json());
+  } catch {
+    $("updated").textContent = T.offline;
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

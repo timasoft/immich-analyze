@@ -160,6 +160,12 @@ pub struct Args {
     /// Port for health check HTTP server (0 to disable)
     #[arg(long, default_value_t = 3000)]
     pub health_port: u16,
+    /// Port for the status web page (0 to disable)
+    #[arg(long, default_value_t = 0)]
+    pub status_port: u16,
+    /// Address the status web page listens on (use 0.0.0.0 to reach it from outside a container)
+    #[arg(long, default_value = "127.0.0.1")]
+    pub status_bind: String,
 }
 
 impl Args {

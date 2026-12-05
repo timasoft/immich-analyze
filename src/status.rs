@@ -1,0 +1,548 @@
+//! Optional status page: shows the assets being described right now (with their thumbnails),
+//! the latest results, counters, throughput and an estimated finish time.
+//!
+//! Processing code reports to a process-wide tracker through [`asset_started`],
+//! [`asset_finished`] and [`set_batch_total`]; [`start_status_server`] serves the page, a JSON
+//! snapshot and the thumbnails it keeps in memory. The server is off unless a port is given.
+
+use bytes::Bytes;
+use log::{error, info, warn};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use uuid::Uuid;
+
+/// Number of finished assets (described, blocked or failed) kept for the page.
+pub const RECENT_CAPACITY: usize = 12;
+/// Window used to compute the throughput, in seconds.
+pub const RATE_WINDOW_SECS: u64 = 3600;
+
+const PAGE: &str = include_str!("status.html");
+
+/// Where an asset came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The initial pass over the existing library (batch or combined mode).
+    Batch,
+    /// An asset picked up by monitor mode.
+    Monitor,
+}
+
+/// How the processing of an asset ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
+pub enum Outcome {
+    /// A description was written; carries the model's text.
+    Described(String),
+    /// Nothing to do (already described, or the asset disappeared).
+    Skipped,
+    /// The provider refused the image for good; carries the reason.
+    Blocked(String),
+    /// Processing failed; carries the error message.
+    Failed(String),
+}
+
+struct Running {
+    asset_id: Uuid,
+    source: Source,
+    started_at: u64,
+    thumbnail: Bytes,
+}
+
+struct Completed {
+    asset_id: Uuid,
+    source: Source,
+    started_at: u64,
+    finished_at: u64,
+    outcome: Outcome,
+    thumbnail: Bytes,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct Counters {
+    described: u64,
+    skipped: u64,
+    blocked: u64,
+    failed: u64,
+}
+
+impl Counters {
+    const fn record(&mut self, outcome: &Outcome) {
+        let counter = match outcome {
+            Outcome::Described(_) => &mut self.described,
+            Outcome::Skipped => &mut self.skipped,
+            Outcome::Blocked(_) => &mut self.blocked,
+            Outcome::Failed(_) => &mut self.failed,
+        };
+        *counter = counter.saturating_add(1);
+    }
+
+    const fn done(self) -> u64 {
+        self.described
+            .saturating_add(self.skipped)
+            .saturating_add(self.blocked)
+            .saturating_add(self.failed)
+    }
+}
+
+struct Tracker {
+    started_at: u64,
+    batch_listing: bool,
+    batch_total: Option<u64>,
+    batch: Counters,
+    monitor: Counters,
+    running: Vec<Running>,
+    recent: VecDeque<Completed>,
+    described_at: VecDeque<u64>,
+}
+
+impl Tracker {
+    const fn new(now: u64) -> Self {
+        Self {
+            started_at: now,
+            batch_listing: false,
+            batch_total: None,
+            batch: Counters {
+                described: 0,
+                skipped: 0,
+                blocked: 0,
+                failed: 0,
+            },
+            monitor: Counters {
+                described: 0,
+                skipped: 0,
+                blocked: 0,
+                failed: 0,
+            },
+            running: Vec::new(),
+            recent: VecDeque::new(),
+            described_at: VecDeque::new(),
+        }
+    }
+
+    fn start(&mut self, asset_id: Uuid, source: Source, thumbnail: Bytes, now: u64) {
+        self.running.retain(|item| item.asset_id != asset_id);
+        self.running.push(Running {
+            asset_id,
+            source,
+            started_at: now,
+            thumbnail,
+        });
+    }
+
+    fn finish(&mut self, asset_id: Uuid, source: Source, outcome: Outcome, now: u64) {
+        let running = self
+            .running
+            .iter()
+            .position(|item| item.asset_id == asset_id)
+            .map(|index| self.running.swap_remove(index));
+        let (origin, started_at, thumbnail) = running.map_or_else(
+            || (source, now, Bytes::new()),
+            |item| (item.source, item.started_at, item.thumbnail),
+        );
+
+        match origin {
+            Source::Batch => self.batch.record(&outcome),
+            Source::Monitor => self.monitor.record(&outcome),
+        }
+        if matches!(outcome, Outcome::Described(_)) {
+            self.described_at.push_back(now);
+        }
+        self.prune(now);
+
+        // Skipped assets are not interesting to look at, and a restart skips thousands of them.
+        if outcome != Outcome::Skipped {
+            self.recent.push_front(Completed {
+                asset_id,
+                source: origin,
+                started_at,
+                finished_at: now,
+                outcome,
+                thumbnail,
+            });
+            self.recent.truncate(RECENT_CAPACITY);
+        }
+    }
+
+    fn prune(&mut self, now: u64) {
+        let oldest = now.saturating_sub(RATE_WINDOW_SECS);
+        while self.described_at.front().is_some_and(|&time| time < oldest) {
+            self.described_at.pop_front();
+        }
+    }
+
+    /// Descriptions per hour over the last [`RATE_WINDOW_SECS`] (or since start if shorter).
+    fn rate_per_hour(&self, now: u64) -> u64 {
+        let window = now
+            .saturating_sub(self.started_at)
+            .clamp(1, RATE_WINDOW_SECS);
+        let oldest = now.saturating_sub(RATE_WINDOW_SECS);
+        let count = u64::try_from(
+            self.described_at
+                .iter()
+                .filter(|&&time| time >= oldest)
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
+        count.saturating_mul(3600).checked_div(window).unwrap_or(0)
+    }
+
+    fn thumbnail(&self, asset_id: Uuid) -> Option<Bytes> {
+        self.running
+            .iter()
+            .find(|item| item.asset_id == asset_id)
+            .map(|item| item.thumbnail.clone())
+            .or_else(|| {
+                self.recent
+                    .iter()
+                    .find(|item| item.asset_id == asset_id)
+                    .map(|item| item.thumbnail.clone())
+            })
+            .filter(|bytes| !bytes.is_empty())
+    }
+
+    fn snapshot(&self, now: u64, immich_url: Option<&str>) -> Snapshot {
+        let done = self.batch.done();
+        let remaining = self.batch_total.map(|total| total.saturating_sub(done));
+        let rate_per_hour = self.rate_per_hour(now);
+        let eta_seconds = remaining.and_then(|left| {
+            left.saturating_mul(3600)
+                .checked_div(rate_per_hour)
+                .filter(|_| left > 0)
+        });
+        Snapshot {
+            now,
+            started_at: self.started_at,
+            immich_url: immich_url.map(|url| url.trim_end_matches('/').to_owned()),
+            batch: BatchSnapshot {
+                listing: self.batch_listing,
+                total: self.batch_total,
+                done,
+                remaining,
+                counters: self.batch,
+            },
+            monitor: self.monitor,
+            rate_per_hour,
+            eta_seconds,
+            running: self
+                .running
+                .iter()
+                .map(|item| RunningSnapshot {
+                    asset_id: item.asset_id,
+                    source: item.source,
+                    started_at: item.started_at,
+                    has_thumbnail: !item.thumbnail.is_empty(),
+                })
+                .collect(),
+            recent: self
+                .recent
+                .iter()
+                .map(|item| FinishedSnapshot {
+                    asset_id: item.asset_id,
+                    source: item.source,
+                    started_at: item.started_at,
+                    finished_at: item.finished_at,
+                    outcome: item.outcome.clone(),
+                    has_thumbnail: !item.thumbnail.is_empty(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BatchSnapshot {
+    listing: bool,
+    total: Option<u64>,
+    done: u64,
+    remaining: Option<u64>,
+    #[serde(flatten)]
+    counters: Counters,
+}
+
+#[derive(Serialize)]
+struct RunningSnapshot {
+    asset_id: Uuid,
+    source: Source,
+    started_at: u64,
+    has_thumbnail: bool,
+}
+
+#[derive(Serialize)]
+struct FinishedSnapshot {
+    asset_id: Uuid,
+    source: Source,
+    started_at: u64,
+    finished_at: u64,
+    outcome: Outcome,
+    has_thumbnail: bool,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    now: u64,
+    started_at: u64,
+    immich_url: Option<String>,
+    batch: BatchSnapshot,
+    monitor: Counters,
+    rate_per_hour: u64,
+    eta_seconds: Option<u64>,
+    running: Vec<RunningSnapshot>,
+    recent: Vec<FinishedSnapshot>,
+}
+
+static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn tracker() -> MutexGuard<'static, Tracker> {
+    TRACKER
+        .get_or_init(|| Mutex::new(Tracker::new(now_secs())))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Records that the initial pass is fetching the list of assets (this can take minutes).
+pub fn set_batch_listing() {
+    tracker().batch_listing = true;
+}
+
+/// Records how many assets the initial pass over the library will go through.
+pub fn set_batch_total(total: u64) {
+    let mut state = tracker();
+    state.batch_listing = false;
+    state.batch_total = Some(total);
+}
+
+/// Records that an asset is being processed; `thumbnail` is shown on the status page.
+pub fn asset_started(asset_id: Uuid, source: Source, thumbnail: Bytes) {
+    tracker().start(asset_id, source, thumbnail, now_secs());
+}
+
+/// Records how the processing of an asset ended. `source` is used only if the asset was
+/// never reported by [`asset_started`] (for example when its thumbnail could not be fetched).
+pub fn asset_finished(asset_id: Uuid, source: Source, outcome: Outcome) {
+    tracker().finish(asset_id, source, outcome, now_secs());
+}
+
+/// Returns the JSON document served at `/api/status`.
+#[must_use]
+pub fn snapshot_json(immich_url: Option<&str>) -> String {
+    let snapshot = tracker().snapshot(now_secs(), immich_url);
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Returns the thumbnail kept in memory for an asset that is running or recently finished.
+#[must_use]
+pub fn thumbnail(asset_id: Uuid) -> Option<Bytes> {
+    tracker().thumbnail(asset_id)
+}
+
+fn image_content_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        "image/webp"
+    } else if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    }
+}
+
+/// A response to one request: status line, content type and body.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Response {
+    /// Status line without the HTTP version, e.g. `200 OK`.
+    pub status: &'static str,
+    /// Value of the `Content-Type` header.
+    pub content_type: &'static str,
+    /// Value of the `Cache-Control` header.
+    pub cache_control: &'static str,
+    /// Response body.
+    pub body: Bytes,
+}
+
+/// Routes a request line (`GET /path HTTP/1.1`) to the page, the JSON snapshot or a thumbnail.
+#[must_use]
+pub fn route(request_line: &str, immich_url: Option<&str>) -> Response {
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts
+        .next()
+        .unwrap_or_default()
+        .split('?')
+        .next()
+        .unwrap_or_default();
+    let not_found = Response {
+        status: "404 Not Found",
+        content_type: "text/plain; charset=utf-8",
+        cache_control: "no-store",
+        body: Bytes::from_static(b"Not found"),
+    };
+    if method != "GET" {
+        return Response {
+            status: "405 Method Not Allowed",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "no-store",
+            body: Bytes::from_static(b"Method not allowed"),
+        };
+    }
+    match path {
+        "/" | "/index.html" => Response {
+            status: "200 OK",
+            content_type: "text/html; charset=utf-8",
+            cache_control: "no-store",
+            body: Bytes::from_static(PAGE.as_bytes()),
+        },
+        "/api/status" => Response {
+            status: "200 OK",
+            content_type: "application/json",
+            cache_control: "no-store",
+            body: Bytes::from(snapshot_json(immich_url)),
+        },
+        _ => path
+            .strip_prefix("/thumbnail/")
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .and_then(thumbnail)
+            .map_or(not_found, |bytes| Response {
+                status: "200 OK",
+                content_type: image_content_type(&bytes),
+                // An asset's thumbnail does not change while it is listed.
+                cache_control: "private, max-age=3600",
+                body: bytes,
+            }),
+    }
+}
+
+async fn serve(mut stream: TcpStream, immich_url: Option<String>) {
+    let mut buf = [0_u8; 2048];
+    let Ok(read) = stream.read(&mut buf).await else {
+        return;
+    };
+    let request = String::from_utf8_lossy(buf.get(..read).unwrap_or_default());
+    let request_line = request.lines().next().unwrap_or_default();
+    let response = route(request_line, immich_url.as_deref());
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\n\r\n",
+        response.status,
+        response.content_type,
+        response.body.len(),
+        response.cache_control
+    );
+    if stream.write_all(head.as_bytes()).await.is_ok() {
+        let _: std::io::Result<()> = stream.write_all(&response.body).await;
+    }
+}
+
+/// Starts the status page server on `bind:port`. Does nothing when `port` is 0.
+///
+/// The page has no authentication and shows thumbnails and descriptions: keep the default
+/// `127.0.0.1` bind address unless the port is only reachable from a trusted network.
+pub async fn start_status_server(bind: String, port: u16, immich_url: Option<String>) {
+    if port == 0 {
+        return;
+    }
+    // Start the clock now, so the throughput is measured from startup.
+    drop(tracker());
+
+    let listener = match TcpListener::bind((bind.as_str(), port)).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            warn!("Failed to start status page on {bind}:{port}: {err}");
+            return;
+        }
+    };
+    info!("Status page listening on http://{bind}:{port}/");
+
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(serve(stream, immich_url.clone()));
+            }
+            Err(err) => error!("Status page accept error: {err}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Outcome, RECENT_CAPACITY, Source, Tracker};
+    use bytes::Bytes;
+    use uuid::Uuid;
+
+    fn id(value: u128) -> Uuid {
+        Uuid::from_u128(value)
+    }
+
+    #[test]
+    fn finished_assets_leave_the_running_list_and_keep_their_thumbnail() {
+        let mut tracker = Tracker::new(1_000);
+        tracker.start(id(1), Source::Batch, Bytes::from_static(b"jpeg"), 1_000);
+        tracker.finish(
+            id(1),
+            Source::Batch,
+            Outcome::Described("A cat".to_owned()),
+            1_010,
+        );
+
+        assert!(tracker.running.is_empty());
+        assert_eq!(tracker.batch.described, 1);
+        assert_eq!(tracker.thumbnail(id(1)), Some(Bytes::from_static(b"jpeg")));
+    }
+
+    #[test]
+    fn skipped_assets_are_counted_but_not_listed() {
+        let mut tracker = Tracker::new(1_000);
+        tracker.start(id(1), Source::Batch, Bytes::from_static(b"jpeg"), 1_000);
+        tracker.finish(id(1), Source::Batch, Outcome::Skipped, 1_001);
+
+        assert_eq!(tracker.batch.skipped, 1);
+        assert!(tracker.recent.is_empty());
+        assert_eq!(tracker.thumbnail(id(1)), None);
+    }
+
+    #[test]
+    fn recent_list_is_capped() {
+        let mut tracker = Tracker::new(0);
+        for value in 0..20 {
+            tracker.finish(
+                id(value),
+                Source::Monitor,
+                Outcome::Failed("x".to_owned()),
+                5,
+            );
+        }
+
+        assert_eq!(tracker.recent.len(), RECENT_CAPACITY);
+        assert_eq!(tracker.monitor.failed, 20);
+    }
+
+    #[test]
+    fn rate_and_eta_follow_the_last_hour() {
+        let mut tracker = Tracker::new(0);
+        tracker.batch_total = Some(110);
+        // 10 descriptions in the first hour, then 10 more in the second one.
+        for value in 0..20_u64 {
+            let at = value.saturating_mul(360);
+            tracker.finish(
+                id(u128::from(value)),
+                Source::Batch,
+                Outcome::Described(String::new()),
+                at,
+            );
+        }
+        let snapshot = tracker.snapshot(7_200, None);
+
+        assert_eq!(snapshot.rate_per_hour, 10);
+        assert_eq!(snapshot.batch.remaining, Some(90));
+        assert_eq!(snapshot.eta_seconds, Some(32_400));
+    }
+}

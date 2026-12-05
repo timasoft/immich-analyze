@@ -20,6 +20,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
+- Optional status web page: assets being described right now with their thumbnails, latest descriptions, counters, descriptions per hour and estimated finish time (`--status-port`)
 - Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
@@ -180,6 +181,8 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Delay between retry cycles in seconds | `5` |
 | `IMMICH_ANALYZE_HEALTH_PORT` | Port for health check HTTP server (0 to disable) | `3000` |
+| `IMMICH_ANALYZE_STATUS_PORT` | Port for the status web page (0 to disable) | `0` |
+| `IMMICH_ANALYZE_STATUS_BIND` | Address the status web page listens on; set `0.0.0.0` in Docker and publish the port | `127.0.0.1` |
 | `IMMICH_ANALYZE_WAIT_FOR_IMMICH` | Wait for Immich to become available on startup | `true` |
 | `IMMICH_ANALYZE_WAIT_TIMEOUT` | Maximum time in seconds to wait for Immich (0 = no limit) | `120` |
 | `IMMICH_ANALYZE_WAIT_RETRY_INTERVAL` | Interval in seconds between retry attempts when waiting | `5` |
@@ -254,6 +257,10 @@ Options:
           Interval in seconds between retry attempts when waiting for Immich [default: 5]
       --health-port <HEALTH_PORT>
           Port for health check HTTP server (0 to disable) [default: 3000]
+      --status-port <STATUS_PORT>
+          Port for the status web page (0 to disable) [default: 0]
+      --status-bind <STATUS_BIND>
+          Address the status web page listens on (use 0.0.0.0 to reach it from outside a container) [default: 127.0.0.1]
   -h, --help
           Print help (see more with '--help')
   -V, --version
@@ -334,6 +341,19 @@ immich-analyze \
   --hosts "http://ollama-server:11434" \
   --no-final-output
 ```
+
+### Status Page
+Set a port to follow a long run from a browser: the assets being described right now (with their thumbnails), the latest descriptions, counters, descriptions per hour over the last hour, and an estimated finish time for the pass over the existing library. The page refreshes itself every 5 seconds; `/api/status` returns the same data as JSON.
+
+```yaml
+    environment:
+      - IMMICH_ANALYZE_STATUS_PORT=8090
+      - IMMICH_ANALYZE_STATUS_BIND=0.0.0.0
+    ports:
+      - "8090:8090"
+```
+
+The page has no authentication and shows thumbnails and descriptions of your library: only publish it on a trusted network, or put it behind your reverse proxy's authentication. The estimate counts assets that will be skipped (already described) as remaining, so it is pessimistic right after a restart.
 
 ### Enable Debug Logging
 ```bash

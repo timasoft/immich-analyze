@@ -5,6 +5,7 @@ use crate::{
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::ApiProvider,
     prompt_enricher::enrich_prompt_if_needed,
+    status::{self, Outcome, Source},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
@@ -50,6 +51,7 @@ pub async fn process_new_asset(
                 "{}",
                 rust_i18n::t!("monitor.asset_already_described", asset_id = asset_id)
             );
+            status::asset_finished(asset_id, Source::Monitor, Outcome::Skipped);
             return Ok(());
         }
         Ok(OverwriteDecision::SkipBlocked { reason }) => {
@@ -61,6 +63,7 @@ pub async fn process_new_asset(
                     reason = reason
                 )
             );
+            status::asset_finished(asset_id, Source::Monitor, Outcome::Blocked(reason));
             return Ok(());
         }
         Ok(OverwriteDecision::AnalyzeFresh) => None,
@@ -126,6 +129,11 @@ pub async fn process_new_asset(
         println!(
             "{}",
             rust_i18n::t!("monitor.description_updated", asset_id = asset_id)
+        );
+        status::asset_finished(
+            asset_id,
+            Source::Monitor,
+            Outcome::Described(analysis.description.clone()),
         );
     }
 
@@ -300,6 +308,11 @@ async fn handle_api_poll(
                             Ok(data) => data,
                             Err(err) => {
                                 error!("Failed to get thumbnail for asset {asset_id}: {err}");
+                                status::asset_finished(
+                                    asset_id,
+                                    Source::Monitor,
+                                    Outcome::Failed(err.user_message()),
+                                );
                                 bg_ctx_clone
                                     .processing_assets
                                     .lock()
@@ -319,7 +332,19 @@ async fn handle_api_poll(
                             config_clone.disable_ai_wrapper,
                         );
 
+                        status::asset_started(asset_id, Source::Monitor, thumbnail_data.clone());
                         let result = process_new_asset(&ctx, thumbnail_data, asset_id).await;
+                        if let Err(err) = &result {
+                            let outcome = match err {
+                                AnalysisError::AlreadyProcessed { .. }
+                                | AnalysisError::AssetNotFound { .. } => Outcome::Skipped,
+                                AnalysisError::PermanentlyRejected { reason, .. } => {
+                                    Outcome::Blocked(reason.clone())
+                                }
+                                _ => Outcome::Failed(err.user_message()),
+                            };
+                            status::asset_finished(asset_id, Source::Monitor, outcome);
+                        }
 
                         {
                             let mut processing = bg_ctx_clone

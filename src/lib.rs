@@ -28,6 +28,7 @@ pub mod immich_api;
 pub mod monitor;
 pub mod progress;
 pub mod prompt_enricher;
+pub mod status;
 pub mod utils;
 
 rust_i18n::i18n!("locales", fallback = "en");

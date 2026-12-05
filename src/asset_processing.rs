@@ -6,6 +6,7 @@ use crate::{
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
     prompt_enricher::enrich_prompt_if_needed,
+    status::{self, Outcome, Source},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
@@ -110,6 +111,11 @@ pub async fn process_assets_concurrently(
             {
                 Ok(thumbnail_data) => thumbnail_data,
                 Err(err) => {
+                    status::asset_finished(
+                        asset_id,
+                        Source::Batch,
+                        Outcome::Failed(err.user_message()),
+                    );
                     let failed_asset_id = asset_id.to_string();
                     progress_clone
                         .lock()
@@ -138,7 +144,9 @@ pub async fn process_assets_concurrently(
                 args.disable_ai_wrapper,
             );
 
+            status::asset_started(asset_id, Source::Batch, thumbnail_data.clone());
             let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
+            status::asset_finished(asset_id, Source::Batch, outcome_of(&result));
             match &result {
                 Err(
                     AnalysisError::AlreadyProcessed { .. }
@@ -169,6 +177,19 @@ pub async fn process_assets_concurrently(
     .buffer_unordered(args.max_concurrent)
     .collect::<Vec<_>>()
     .await
+}
+
+/// Maps the result of processing an asset to what the status page shows.
+#[must_use]
+pub fn outcome_of(result: &Result<ImageAnalysisResult, AnalysisError>) -> Outcome {
+    match result {
+        Ok(analysis) => Outcome::Described(analysis.description.clone()),
+        Err(AnalysisError::AlreadyProcessed { .. } | AnalysisError::AssetNotFound { .. }) => {
+            Outcome::Skipped
+        }
+        Err(AnalysisError::PermanentlyRejected { reason, .. }) => Outcome::Blocked(reason.clone()),
+        Err(err) => Outcome::Failed(err.user_message()),
+    }
 }
 
 pub fn display_results(
