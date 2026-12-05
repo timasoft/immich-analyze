@@ -7,6 +7,7 @@ use crate::{
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
     prompt_enricher::enrich_prompt_if_needed,
+    slots::{Lane, Slots},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
@@ -15,7 +16,7 @@ use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
 use log::info;
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 /// Runs one batch asset: checks the overwrite policy first and downloads the thumbnail only
@@ -120,17 +121,18 @@ pub async fn process_assets_concurrently(
     .await
 }
 
-/// Like [`process_assets_concurrently`], but every asset first waits for a permit from `slots`.
+/// Like [`process_assets_concurrently`], but every asset first waits for a [`Lane::Batch`] slot
+/// from `slots`.
 ///
-/// Combined mode shares one semaphore between the batch pass and the monitor, so both
-/// together stay within `--max-concurrent`.
+/// Combined mode shares one [`Slots`] between the batch pass and the monitor, so both together
+/// stay within `--max-concurrent` and take turns when both have work.
 pub async fn process_assets_concurrently_with_slots(
     assets: Vec<AssetRef>,
     immich_api_provider: &ApiProvider,
     args: &crate::args::Args,
     progress: Arc<Mutex<Indicator>>,
     host_manager: Arc<HostManager>,
-    slots: Option<Arc<Semaphore>>,
+    slots: Option<Arc<Slots>>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
         let asset_slots = slots.clone();
@@ -141,9 +143,8 @@ pub async fn process_assets_concurrently_with_slots(
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
-            // A closed semaphore (never happens) just means no shared limit.
             let _permit = match asset_slots {
-                Some(shared) => shared.acquire_owned().await.ok(),
+                Some(shared) => Some(shared.acquire(Lane::Batch).await),
                 None => None,
             };
             mark_activity();

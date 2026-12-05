@@ -11,13 +11,11 @@ use immich_analyze::{
     immich_api::{ApiProvider, AssetRef},
     monitor::{self, StartState},
     progress::Indicator,
+    slots::Slots,
     utils::{default_headers, format_error_chain, init_logger, validate_args},
 };
 use log::{error, info};
-use tokio::{
-    signal::unix::{SignalKind, signal},
-    sync::Semaphore,
-};
+use tokio::signal::unix::{SignalKind, signal};
 
 use std::{error::Error, num::NonZeroU32, sync::Arc, time::Duration};
 
@@ -163,7 +161,8 @@ async fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 ///
 /// The monitor starts from the moment just before that listing and knows every listed asset,
 /// so nothing uploaded meanwhile is missed and nothing is analyzed twice. Batch and monitor
-/// share one `--max-concurrent` limit.
+/// share one `--max-concurrent` limit and take turns when both have work, so a burst of
+/// uploads cannot freeze the batch pass.
 async fn run_combined_mode(
     args: &Args,
     immich_api_provider: Arc<ApiProvider>,
@@ -172,7 +171,7 @@ async fn run_combined_mode(
     info!("{}", rust_i18n::t!("main.combined_mode_activated"));
     let started = chrono::Utc::now();
     let listing = immich_api_provider.list_assets(None).await?;
-    let slots = Arc::new(Semaphore::new(args.max_concurrent.max(1)));
+    let slots = Slots::new(args.max_concurrent);
     let start = StartState {
         known_assets: listing.assets.iter().map(|asset| asset.id).collect(),
         watermark: Some(started),
@@ -244,7 +243,7 @@ async fn run_batch_mode(
     immich_api_provider: &ApiProvider,
     host_manager: Arc<HostManager>,
     assets: Vec<AssetRef>,
-    slots: Option<Arc<Semaphore>>,
+    slots: Option<Arc<Slots>>,
 ) {
     info!(
         "{}",

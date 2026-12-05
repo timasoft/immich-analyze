@@ -29,6 +29,7 @@ pub mod immich_api;
 pub mod monitor;
 pub mod progress;
 pub mod prompt_enricher;
+pub mod slots;
 pub mod utils;
 
 /// Version of this build, as shown by `--version` and sent in the User-Agent header.

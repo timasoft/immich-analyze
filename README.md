@@ -32,6 +32,7 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Immich connection failures are reported as such instead of as AI host failures.
 - Monitor mode no longer misses new uploads whose thumbnail Immich generates late (for example during a large phone backup). They are picked up once the thumbnail exists, for up to 6 hours.
 - Combined mode lists the library once and tells the monitor about it, so no photo is analyzed twice at startup, and batch and monitor together stay within `--max-concurrent`.
+- In combined mode the batch pass and the monitor take turns for those slots when both have work. Before, a burst of new uploads (for example a phone re-uploading thousands of photos) went ahead of the whole remaining batch, and the batch counter froze for as long as the burst took.
 - `podman stop` / `docker stop` / Ctrl+C stop every mode immediately. Before, combined mode waited for the whole batch pass, and in a container SIGTERM was often ignored until the stop timeout killed it.
 - The health check allows one full AI request (`--timeout` + 60 s) before reporting unhealthy, and retry waits count as activity, so slow models no longer look hung in batch mode.
 - New `IMMICH_ANALYZE_IMMICH_TIMEOUT` (default 60 s, was a fixed 30 s) for Immich requests such as `fullsize` thumbnail downloads.
@@ -47,6 +48,8 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Every log line has a local timestamp (from `TZ`) and a level.
 - Batch processing checks whether an asset needs analysis before downloading its thumbnail, so skipped assets are no longer downloaded.
 - Skipped assets now count toward the number done. Previously they were subtracted from the total, which made the counter and ETA misleading.
+- The ETA follows the pace of the last 50 assets instead of the average since startup, so thousands of instant skips or a long stall no longer throw it off for hours. Elapsed time and ETA read like `4h 05m` instead of raw seconds.
+- Monitor mode shows its own progress: `Monitor: 37 waiting, 12 finished, 1 failed (ETA: 25m 10s)`, at most every 30 seconds while assets finish and whenever the queue empties, plus one `Monitor: N new asset(s) queued` line per poll that finds new uploads.
 
 **Defaults and options**
 - The default rendition sent to the AI service is now `thumbnail` (was `preview`).
@@ -631,7 +634,16 @@ Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
 2026-11-28 16:40:13.002 -05:00 INFO  Immich key #1: 4210 assets listed (4210 new, 0 also visible to an earlier key)
 2026-11-28 16:40:13.120 -05:00 INFO      Skipped: [Eric] 944b4553-bba4-427d-9429-9ca94a76858f
 2026-11-28 16:41:02.877 -05:00 WARN  Asset 6f1c... failed, retry 1/5 in 10s: Failed to connect to Immich ...
+2026-11-28 16:45:20.511 -05:00 INFO  [ 84%] 100626/119085 (2h 38m, ETA: 6h 12m)
+2026-11-28 16:45:31.320 -05:00 INFO  Monitor: 2293 new asset(s) queued, 2293 waiting
+2026-11-28 16:46:12.004 -05:00 INFO  Monitor: 2290 waiting, 3 finished, 0 failed (ETA: 1d 01h)
 ```
+
+The `[ 84%]` lines count down the batch pass over the existing library (batch and combined
+modes). Monitor mode has no total to count down from, so it logs the `Monitor:` lines instead:
+how many new uploads are still waiting, how many finished (described, skipped, or permanently
+rejected) and failed, and an ETA from the recent pace. In combined mode the two take turns for
+the `--max-concurrent` slots, so both keep moving.
 
 `RUST_LOG` filters all of it (default `info`). `RUST_LOG=debug` adds the module name and
 per-key request details (which key got which HTTP status for each asset). API keys are never logged.
@@ -673,7 +685,7 @@ The application integrates with your Immich instance by analyzing Immich thumbna
 
 - **Batch Mode**: Process all existing images in your library
 - **Monitor Mode**: Automatically process new images as they're added to Immich
-- **Combined Mode**: List the library once, process it in the background, and watch for new uploads at the same time. The monitor skips everything the batch pass listed, and both share the `--max-concurrent` limit
+- **Combined Mode**: List the library once, process it in the background, and watch for new uploads at the same time. The monitor skips everything the batch pass listed, and both share the `--max-concurrent` limit, taking turns when both have work
 
 Monitor mode only analyzes an asset once Immich has generated its thumbnail. Immich does that in a job queue after the upload, which can take a while during a large backup. New uploads without a thumbnail are remembered and analyzed as soon as it exists; one still missing after 6 hours (for example because its thumbnail job failed) is given up with a warning and picked up by the next batch or combined run once the thumbnail is there.
 
