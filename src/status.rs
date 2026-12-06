@@ -9,6 +9,7 @@
 //! [`wait_while_paused`] before starting an asset, so assets already in progress finish
 //! normally. Processing always starts unpaused.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use log::{error, info, warn};
 use serde::Serialize;
@@ -607,14 +608,72 @@ async fn models_response() -> Response {
     }
 }
 
-async fn serve(mut stream: TcpStream, immich_url: Option<String>) {
+/// How the status page is served.
+#[derive(Clone, Debug)]
+pub struct PageConfig {
+    /// Address to listen on.
+    pub bind: String,
+    /// Port to listen on; 0 disables the page.
+    pub port: u16,
+    /// Immich URL, for the "Open in Immich" links.
+    pub immich_url: Option<String>,
+    /// User name expected when a password is set.
+    pub user: String,
+    /// Password for HTTP Basic authentication; `None` leaves the page open.
+    pub password: Option<String>,
+}
+
+/// Compares two byte strings in a time that does not depend on where they differ.
+fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |diff, (left_byte, right_byte)| {
+                diff | (left_byte ^ right_byte)
+            })
+            == 0
+}
+
+/// Whether the request carries the expected HTTP Basic credentials (always true without a
+/// password).
+#[must_use]
+pub fn authorized(request: &str, user: &str, password: Option<&str>) -> bool {
+    let Some(secret) = password else {
+        return true;
+    };
+    let expected = format!("{user}:{secret}");
+    request
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+        .filter_map(|(_, value)| {
+            let (scheme, encoded) = value.trim().split_once(' ')?;
+            scheme
+                .eq_ignore_ascii_case("basic")
+                .then(|| STANDARD.decode(encoded.trim()).ok())
+                .flatten()
+        })
+        .any(|decoded| same_bytes(&decoded, expected.as_bytes()))
+}
+
+async fn serve(mut stream: TcpStream, config: Arc<PageConfig>) {
     let Some(request) = read_request(&mut stream).await else {
         return;
     };
+    if !authorized(&request, &config.user, config.password.as_deref()) {
+        let _: std::io::Result<()> = stream
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"immich-analyze\", charset=\"UTF-8\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        return;
+    }
     let response = if request.starts_with("GET /api/models ") {
         models_response().await
     } else {
-        route(&request, immich_url.as_deref())
+        route(&request, config.immich_url.as_deref())
     };
     let head = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\n\r\n",
@@ -628,30 +687,52 @@ async fn serve(mut stream: TcpStream, immich_url: Option<String>) {
     }
 }
 
-/// Starts the status page server on `bind:port`. Does nothing when `port` is 0.
+/// Starts the status page server. Does nothing when the port is 0.
 ///
-/// The page has no authentication and shows thumbnails and descriptions: keep the default
-/// `127.0.0.1` bind address unless the port is only reachable from a trusted network.
-pub async fn start_status_server(bind: String, port: u16, immich_url: Option<String>) {
-    if port == 0 {
+/// Without a password, the page has no authentication and shows thumbnails and descriptions:
+/// keep the default `127.0.0.1` bind address, set a password, or put it behind an
+/// authenticating reverse proxy.
+pub async fn start_status_server(config: PageConfig) {
+    if config.port == 0 {
         return;
     }
     // Start the clock now, so the throughput is measured from startup.
     drop(tracker());
 
-    let listener = match TcpListener::bind((bind.as_str(), port)).await {
+    let listener = match TcpListener::bind((config.bind.as_str(), config.port)).await {
         Ok(listener) => listener,
         Err(err) => {
-            warn!("Failed to start status page on {bind}:{port}: {err}");
+            warn!(
+                "Failed to start status page on {}:{}: {err}",
+                config.bind, config.port
+            );
             return;
         }
     };
-    info!("Status page listening on http://{bind}:{port}/");
+    info!(
+        "Status page listening on http://{}:{}/ ({})",
+        config.bind,
+        config.port,
+        if config.password.is_some() {
+            "password protected"
+        } else {
+            "no password"
+        }
+    );
+    if config.password.is_none()
+        && !matches!(config.bind.as_str(), "127.0.0.1" | "::1" | "localhost")
+    {
+        warn!(
+            "The status page listens on {} without a password: anyone who can reach it can see your thumbnails and change the settings",
+            config.bind
+        );
+    }
 
+    let shared = Arc::new(config);
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(serve(stream, immich_url.clone()));
+                tokio::spawn(serve(stream, Arc::clone(&shared)));
             }
             Err(err) => error!("Status page accept error: {err}"),
         }
@@ -660,7 +741,7 @@ pub async fn start_status_server(bind: String, port: u16, immich_url: Option<Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, RECENT_CAPACITY, Source, Tracker, is_paused, route};
+    use super::{Outcome, RECENT_CAPACITY, Source, Tracker, authorized, is_paused, route};
     use bytes::Bytes;
     use uuid::Uuid;
 
@@ -775,5 +856,19 @@ mod tests {
         );
         assert_eq!(resume.status, "200 OK");
         assert!(!is_paused());
+    }
+
+    #[test]
+    fn basic_authentication_is_checked_only_with_a_password() {
+        let open = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert!(authorized(open, "admin", None));
+        assert!(!authorized(open, "admin", Some("secret")));
+
+        // "admin:secret" and "admin:wrong" in base64.
+        let good = "GET / HTTP/1.1\r\nAuthorization: Basic YWRtaW46c2VjcmV0\r\n\r\n";
+        let bad = "GET / HTTP/1.1\r\nauthorization: basic YWRtaW46d3Jvbmc=\r\n\r\n";
+        assert!(authorized(good, "admin", Some("secret")));
+        assert!(!authorized(bad, "admin", Some("secret")));
+        assert!(!authorized(good, "other", Some("secret")));
     }
 }

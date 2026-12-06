@@ -46,12 +46,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Optional status web page
-    let status_bind = args.status_bind.clone();
-    let status_port = args.status_port;
-    let status_immich_url = args.immich_api_url.clone();
-    tokio::spawn(async move {
-        status::start_status_server(status_bind, status_port, status_immich_url).await;
-    });
+    let page_config = status::PageConfig {
+        bind: args.status_bind.clone(),
+        port: args.status_port,
+        immich_url: args.immich_api_url.clone(),
+        user: args.status_user.clone(),
+        password: args
+            .status_password
+            .clone()
+            .filter(|password| !password.is_empty()),
+    };
+    tokio::spawn(status::start_status_server(page_config));
 
     // Create data access based on mode
     let immich_api_provider = {

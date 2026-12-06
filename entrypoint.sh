@@ -125,6 +125,12 @@ if [[ "$IMMICH_ANALYZE_STATUS_PORT" =~ ^[0-9]+$ ]]; then
     args+=("--status-port" "$IMMICH_ANALYZE_STATUS_PORT")
 fi
 
+if [ -n "$IMMICH_ANALYZE_STATUS_USER" ]; then
+    args+=("--status-user" "$IMMICH_ANALYZE_STATUS_USER")
+fi
+
+# IMMICH_ANALYZE_STATUS_PASSWORD is read from the environment by clap - not passed as an argument
+
 if [ -n "$IMMICH_ANALYZE_STATUS_BIND" ]; then
     args+=("--status-bind" "$IMMICH_ANALYZE_STATUS_BIND")
 fi
