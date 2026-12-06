@@ -21,6 +21,21 @@ use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 use crate::health::mark_activity;
+use crate::host_manager::HostManager;
+use crate::settings::{self, Tunables};
+use std::sync::Arc;
+
+/// Largest request accepted by the status server (the settings form sends the prompt).
+const MAX_REQUEST_BYTES: usize = 0x0001_0000;
+
+static HOST_MANAGER: OnceLock<Arc<HostManager>> = OnceLock::new();
+
+/// Lets the status page list the models served by the AI hosts (`/api/models`).
+pub fn set_host_manager(host_manager: Arc<HostManager>) {
+    if HOST_MANAGER.set(host_manager).is_err() {
+        warn!("Status page host manager already set");
+    }
+}
 
 /// Number of finished assets (described, blocked or failed) kept for the page.
 pub const RECENT_CAPACITY: usize = 12;
@@ -457,17 +472,21 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
         body: Bytes::from(snapshot_json(immich_url)),
     };
     if method == "POST" {
-        let paused = match path {
-            "/api/pause" => true,
-            "/api/resume" => false,
-            _ => return not_found,
-        };
-        let sends_json = lines.any(|line| {
-            line.split_once(':').is_some_and(|(name, value)| {
-                name.trim().eq_ignore_ascii_case("content-type")
-                    && value.trim().starts_with("application/json")
-            })
-        });
+        if !matches!(
+            path,
+            "/api/pause" | "/api/resume" | "/api/settings" | "/api/settings/reset"
+        ) {
+            return not_found;
+        }
+        let sends_json = lines
+            .by_ref()
+            .take_while(|line| !line.is_empty())
+            .any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("content-type")
+                        && value.trim().starts_with("application/json")
+                })
+            });
         if !sends_json {
             return Response {
                 status: "415 Unsupported Media Type",
@@ -476,8 +495,23 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
                 body: Bytes::from_static(b"Content-Type: application/json required"),
             };
         }
-        set_paused(paused);
-        return json_status();
+        let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+        return match path {
+            "/api/pause" => {
+                set_paused(true);
+                json_status()
+            }
+            "/api/resume" => {
+                set_paused(false);
+                json_status()
+            }
+            "/api/settings/reset" => settings_response(settings::reset()),
+            _ => settings_response(
+                serde_json::from_str::<Tunables>(body)
+                    .map_err(|err| format!("Invalid settings: {err}"))
+                    .and_then(|tunables| settings::update(&tunables)),
+            ),
+        };
     }
     if method != "GET" {
         return Response {
@@ -495,6 +529,7 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
             body: Bytes::from_static(PAGE.as_bytes()),
         },
         "/api/status" => json_status(),
+        "/api/settings" => settings_response(Ok(())),
         _ => path
             .strip_prefix("/thumbnail/")
             .and_then(|id| Uuid::parse_str(id).ok())
@@ -509,13 +544,78 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
     }
 }
 
+fn settings_response(result: Result<(), String>) -> Response {
+    match result {
+        Ok(()) => Response {
+            status: "200 OK",
+            content_type: "application/json",
+            cache_control: "no-store",
+            body: Bytes::from(settings::view_json()),
+        },
+        Err(message) => Response {
+            status: "400 Bad Request",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "no-store",
+            body: Bytes::from(message),
+        },
+    }
+}
+
+fn content_length(head: &[u8]) -> usize {
+    String::from_utf8_lossy(head)
+        .lines()
+        .find_map(|line| {
+            line.split_once(':')
+                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// Reads one request: headers, then as many body bytes as `Content-Length` announces.
+async fn read_request(stream: &mut TcpStream) -> Option<String> {
+    let mut data = Vec::new();
+    let mut buf = [0_u8; 4096];
+    loop {
+        let read = stream.read(&mut buf).await.ok()?;
+        data.extend_from_slice(buf.get(..read)?);
+        if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+            let expected = end
+                .saturating_add(4)
+                .saturating_add(content_length(data.get(..end)?));
+            if data.len() >= expected {
+                break;
+            }
+        }
+        if read == 0 || data.len() > MAX_REQUEST_BYTES {
+            return None;
+        }
+    }
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
+async fn models_response() -> Response {
+    let models = match HOST_MANAGER.get() {
+        Some(host_manager) => host_manager.available_models().await,
+        None => Vec::new(),
+    };
+    Response {
+        status: "200 OK",
+        content_type: "application/json",
+        cache_control: "no-store",
+        body: Bytes::from(serde_json::to_string(&models).unwrap_or_else(|_| "[]".to_owned())),
+    }
+}
+
 async fn serve(mut stream: TcpStream, immich_url: Option<String>) {
-    let mut buf = [0_u8; 2048];
-    let Ok(read) = stream.read(&mut buf).await else {
+    let Some(request) = read_request(&mut stream).await else {
         return;
     };
-    let request = String::from_utf8_lossy(buf.get(..read).unwrap_or_default());
-    let response = route(&request, immich_url.as_deref());
+    let response = if request.starts_with("GET /api/models ") {
+        models_response().await
+    } else {
+        route(&request, immich_url.as_deref())
+    };
     let head = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\n\r\n",
         response.status,

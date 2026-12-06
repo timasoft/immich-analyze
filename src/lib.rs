@@ -28,6 +28,7 @@ pub mod immich_api;
 pub mod monitor;
 pub mod progress;
 pub mod prompt_enricher;
+pub mod settings;
 pub mod status;
 pub mod utils;
 

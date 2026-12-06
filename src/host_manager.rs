@@ -1,6 +1,7 @@
 use crate::{
     args::Interface,
     error::{AnalysisError, Subject},
+    settings,
     utils::{
         ProviderMessageClass, classify_provider_message, closest_name, format_error_chain,
         image_bytes_to_png_base64, is_model_served,
@@ -122,6 +123,27 @@ impl Interface {
                 "stream": false,
             }),
         }
+    }
+
+    /// Adds the reasoning effort to a request body: `chat_template_kwargs.reasoning_effort` for
+    /// llama.cpp, `reasoning.effort` for `OpenRouter`. Ollama bodies are left unchanged.
+    #[must_use]
+    pub fn with_reasoning_effort(self, mut body: Value, effort: Option<&str>) -> Value {
+        let Some(level) = effort else {
+            return body;
+        };
+        let field = match self {
+            Self::Ollama => return body,
+            Self::Llamacpp => (
+                "chat_template_kwargs",
+                serde_json::json!({ "reasoning_effort": level }),
+            ),
+            Self::OpenRouter => ("reasoning", serde_json::json!({ "effort": level })),
+        };
+        if let Some(object) = body.as_object_mut() {
+            object.insert(field.0.to_owned(), field.1);
+        }
+        body
     }
 
     /// Extracts model identifiers from a models list response body.
@@ -400,7 +422,9 @@ impl HostManager {
             "Starting {:?} analysis for asset: {asset_id}",
             self.interface
         );
-        debug!("Model: {}, Timeout: {}s", self.model_name, self.timeout);
+        // The status page can change the model and reasoning effort while running.
+        let model_name = settings::model_or(&self.model_name);
+        debug!("Model: {model_name}, Timeout: {}s", self.timeout);
 
         let max_image_size = self.max_image_size;
         let base64_image = tokio::task::spawn_blocking(move || {
@@ -412,9 +436,11 @@ impl HostManager {
             error: format_error_chain(&err),
         })??;
 
-        let request_body =
+        let request_body = self.interface.with_reasoning_effort(
             self.interface
-                .build_request_body(&self.model_name, prompt, &base64_image);
+                .build_request_body(&model_name, prompt, &base64_image),
+            settings::reasoning_effort().as_deref(),
+        );
         drop(base64_image);
 
         let endpoint = self.interface.endpoint();
@@ -738,6 +764,34 @@ impl HostManager {
         } else {
             HostCheck::Missing { closest }
         }
+    }
+
+    /// Lists the models the configured hosts serve, sorted and without duplicates. Hosts that
+    /// cannot be reached or do not expose a models list are skipped.
+    pub async fn available_models(&self) -> Vec<String> {
+        let mut models = Vec::new();
+        for host in &self.hosts {
+            let url = format!(
+                "{}{}",
+                host.trim_end_matches('/'),
+                self.interface.models_list_endpoint()
+            );
+            let mut request = self.client.get(&url);
+            if self.interface.supports_bearer_auth()
+                && let Some(key) = self.api_key.as_deref()
+            {
+                request = request.header("Authorization", format!("Bearer {key}"));
+            }
+            if let Ok(response) = request.send().await
+                && response.status().is_success()
+                && let Ok(value) = response.json::<Value>().await
+            {
+                models.extend(self.interface.model_names(&value));
+            }
+        }
+        models.sort();
+        models.dedup();
+        models
     }
 
     /// Verifies the model via a minimal chat completion, used when a host does not expose a models list

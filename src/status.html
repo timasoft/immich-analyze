@@ -44,6 +44,16 @@
   button.secondary { background: transparent; color: var(--accent); }
   button:disabled { opacity: .5; cursor: wait; }
   .running { color: var(--ok); } .paused { color: var(--warn); }
+  details.card { margin-top: 16px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .form { display: grid; gap: 12px; margin-top: 14px; }
+  .form label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+  .form textarea, .form input, .form select { font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .form textarea { min-height: 220px; resize: vertical; font-size: 14px; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .ok { color: var(--ok); } .err { color: var(--bad); }
   @media (max-width: 600px) { .item { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -73,6 +83,25 @@
     </div>
   </section>
 
+  <details class="card" id="settings-panel">
+    <summary data-i18n="settings"></summary>
+    <form class="form" id="settings-form">
+      <label><span data-i18n="prompt"></span><textarea id="set-prompt" spellcheck="false"></textarea></label>
+      <div class="row">
+        <label><span data-i18n="model"></span><select id="set-model"></select></label>
+        <label><span data-i18n="parallel"></span><input id="set-parallel" type="number" min="1" step="1"></label>
+        <label><span data-i18n="reasoning"></span><select id="set-reasoning"></select></label>
+      </div>
+      <div class="muted" data-i18n="applyNote"></div>
+      <div class="actions">
+        <button type="submit" data-i18n="save"></button>
+        <button type="button" class="secondary" id="set-reset" data-i18n="reset"></button>
+        <span id="set-message"></span>
+      </div>
+      <div class="muted" id="set-source"></div>
+    </form>
+  </details>
+
   <h2 data-i18n="running"></h2>
   <div class="grid" id="running"></div>
 
@@ -83,19 +112,19 @@
 const STRINGS = {
   en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
         blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
-        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
         nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
         open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
         units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
   fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
         blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
-        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
         nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
         open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
         units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
   ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
         blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
-        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
         nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
         open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
         units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
@@ -205,6 +234,57 @@ $("toggle").addEventListener("click", async () => {
     toggle.disabled = false;
   }
 });
+
+let settingsLoaded = false;
+function showSettings(view, models) {
+  if (!view) { $("settings-panel").hidden = true; return; }
+  const cur = view.current;
+  $("set-prompt").value = cur.prompt;
+  $("set-parallel").max = view.max_parallel;
+  $("set-parallel").value = cur.parallel;
+  const model = $("set-model");
+  const names = Array.from(new Set([...(models || []), cur.model_name, view.defaults.model_name])).sort();
+  model.replaceChildren(...names.map(name => el("option", { value: name }, name)));
+  model.value = cur.model_name;
+  const reasoning = $("set-reasoning");
+  reasoning.replaceChildren(el("option", { value: "" }, T.hostDefault),
+    ...view.reasoning_efforts.map(effort => el("option", { value: effort }, effort)));
+  reasoning.value = cur.reasoning_effort || "";
+  $("set-source").textContent = view.persistent ? (view.saved ? T.sourceSaved : T.sourceDefaults) : T.notPersistent;
+}
+async function loadSettings() {
+  const [view, models] = await Promise.all([
+    fetch("api/settings", { cache: "no-store" }).then(response => response.json()),
+    fetch("api/models", { cache: "no-store" }).then(response => response.json()).catch(() => []),
+  ]);
+  showSettings(view, models);
+  settingsLoaded = true;
+}
+async function sendSettings(path, body) {
+  const message = $("set-message");
+  message.className = "";
+  message.textContent = "…";
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  if (!response.ok) {
+    message.className = "err";
+    message.textContent = await response.text();
+    return;
+  }
+  await loadSettings();
+  message.className = "ok";
+  message.textContent = T.saved;
+}
+$("settings-panel").addEventListener("toggle", () => { if ($("settings-panel").open && !settingsLoaded) loadSettings(); });
+$("settings-form").addEventListener("submit", event => {
+  event.preventDefault();
+  sendSettings("api/settings", JSON.stringify({
+    prompt: $("set-prompt").value,
+    model_name: $("set-model").value,
+    parallel: Number($("set-parallel").value),
+    reasoning_effort: $("set-reasoning").value || null,
+  }));
+});
+$("set-reset").addEventListener("click", () => { if (confirm(T.confirmReset)) sendSettings("api/settings/reset", "{}"); });
 
 async function refresh() {
   try {

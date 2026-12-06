@@ -181,6 +181,8 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Delay between retry cycles in seconds | `5` |
 | `IMMICH_ANALYZE_HEALTH_PORT` | Port for health check HTTP server (0 to disable) | `3000` |
+| `IMMICH_ANALYZE_REASONING_EFFORT` | Reasoning effort sent with each request: `none`, `minimal`, `low`, `medium`, `high` (llama.cpp: `chat_template_kwargs.reasoning_effort`; OpenRouter: `reasoning.effort`; ignored for Ollama). Unset = host default | unset |
+| `IMMICH_ANALYZE_SETTINGS_FILE` | JSON file where settings changed on the status page are saved; when it exists it takes precedence over the prompt, model, max concurrency and reasoning effort given in the environment | unset |
 | `IMMICH_ANALYZE_STATUS_PORT` | Port for the status web page (0 to disable) | `0` |
 | `IMMICH_ANALYZE_STATUS_BIND` | Address the status web page listens on; set `0.0.0.0` in Docker and publish the port | `127.0.0.1` |
 | `IMMICH_ANALYZE_WAIT_FOR_IMMICH` | Wait for Immich to become available on startup | `true` |
@@ -257,6 +259,10 @@ Options:
           Interval in seconds between retry attempts when waiting for Immich [default: 5]
       --health-port <HEALTH_PORT>
           Port for health check HTTP server (0 to disable) [default: 3000]
+      --reasoning-effort <REASONING_EFFORT>
+          Reasoning effort sent with each request (llama.cpp and OpenRouter; unset = host default) [possible values: none, minimal, low, medium, high]
+      --settings-file <SETTINGS_FILE>
+          JSON file where settings changed on the status page are saved; when it exists, it takes precedence over the prompt, model, max concurrency and reasoning effort given here
       --status-port <STATUS_PORT>
           Port for the status web page (0 to disable) [default: 0]
       --status-bind <STATUS_BIND>
@@ -346,6 +352,8 @@ immich-analyze \
 Set a port to follow a long run from a browser: the assets being described right now (with their thumbnails), the latest descriptions, counters, descriptions per hour over the last hour, and an estimated finish time for the pass over the existing library. The page refreshes itself every 5 seconds; `/api/status` returns the same data as JSON.
 
 A button pauses and resumes processing (`POST /api/pause`, `POST /api/resume`, with `Content-Type: application/json`). Pausing lets the assets in progress finish and starts no new one; monitor mode stops polling and catches up after resuming. The pause is not saved: processing always starts running.
+
+A **Settings** panel changes the prompt, the model (picked from the models the hosts serve), the number of assets processed in parallel and the reasoning effort while running. Changes apply to the next assets; descriptions already written are not touched. Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
 
 ```yaml
     environment:

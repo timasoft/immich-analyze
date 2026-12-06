@@ -5,6 +5,7 @@ use crate::{
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::ApiProvider,
     prompt_enricher::enrich_prompt_if_needed,
+    settings,
     status::{self, Outcome, Source},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
@@ -303,6 +304,7 @@ async fn handle_api_poll(
                     let config_clone = config.clone();
 
                     tokio::spawn(async move {
+                        let _slot = settings::acquire_slot().await;
                         rust_i18n::set_locale(&config_clone.lang);
 
                         let thumbnail_data = match bg_ctx_clone
@@ -327,9 +329,10 @@ async fn handle_api_poll(
                             }
                         };
 
+                        let prompt = settings::prompt_or(&bg_ctx_clone.prompt);
                         let ctx = ProcessingContext::new(
                             &bg_ctx_clone.immich_api_provider,
-                            &bg_ctx_clone.prompt,
+                            &prompt,
                             &bg_ctx_clone.host_manager,
                             config_clone.overwrite_policy,
                             config_clone.enrich_prompt,

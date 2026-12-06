@@ -160,6 +160,13 @@ pub struct Args {
     /// Port for health check HTTP server (0 to disable)
     #[arg(long, default_value_t = 3000)]
     pub health_port: u16,
+    /// Reasoning effort sent with each request (llama.cpp and `OpenRouter`; unset = host default)
+    #[arg(long, value_parser = ["none", "minimal", "low", "medium", "high"])]
+    pub reasoning_effort: Option<String>,
+    /// JSON file where settings changed on the status page are saved; when it exists, it
+    /// takes precedence over the prompt, model, max concurrency and reasoning effort given here
+    #[arg(long)]
+    pub settings_file: Option<std::path::PathBuf>,
     /// Port for the status web page (0 to disable)
     #[arg(long, default_value_t = 0)]
     pub status_port: u16,

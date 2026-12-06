@@ -113,6 +113,14 @@ if [[ "$IMMICH_ANALYZE_HEALTH_PORT" =~ ^[0-9]+$ ]]; then
     args+=("--health-port" "$IMMICH_ANALYZE_HEALTH_PORT")
 fi
 
+if [ -n "$IMMICH_ANALYZE_REASONING_EFFORT" ]; then
+    args+=("--reasoning-effort" "$IMMICH_ANALYZE_REASONING_EFFORT")
+fi
+
+if [ -n "$IMMICH_ANALYZE_SETTINGS_FILE" ]; then
+    args+=("--settings-file" "$IMMICH_ANALYZE_SETTINGS_FILE")
+fi
+
 if [[ "$IMMICH_ANALYZE_STATUS_PORT" =~ ^[0-9]+$ ]]; then
     args+=("--status-port" "$IMMICH_ANALYZE_STATUS_PORT")
 fi

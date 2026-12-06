@@ -6,6 +6,7 @@ use crate::{
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
     prompt_enricher::enrich_prompt_if_needed,
+    settings,
     status::{self, Outcome, Source},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
@@ -94,7 +95,6 @@ pub async fn process_assets_concurrently(
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
-        let prompt = args.prompt.clone();
         let progress_clone = Arc::clone(&progress);
         let lang = locale.to_owned();
         let overwrite_policy = args.effective_overwrite_policy();
@@ -103,6 +103,9 @@ pub async fn process_assets_concurrently(
 
         async move {
             status::wait_while_paused().await;
+            // The status page can change these while running: read them per asset.
+            let _slot = settings::acquire_slot().await;
+            let prompt = settings::prompt_or(&args.prompt);
             rust_i18n::set_locale(&lang);
             mark_activity();
             let thumbnail_data = match immich_api_provider
@@ -175,7 +178,8 @@ pub async fn process_assets_concurrently(
             (asset_id.to_string(), result)
         }
     }))
-    .buffer_unordered(args.max_concurrent)
+    // Concurrency is limited by `settings::acquire_slot`, which the status page can change.
+    .buffer_unordered(settings::MAX_PARALLEL.max(args.max_concurrent))
     .collect::<Vec<_>>()
     .await
 }

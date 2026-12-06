@@ -10,6 +10,7 @@ use immich_analyze::{
     immich_api::ApiProvider,
     monitor,
     progress::Indicator,
+    settings::{self, Tunables},
     status,
     utils::{
         default_headers, determine_locale, format_error_chain, get_system_locale, validate_args,
@@ -88,6 +89,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(provider)
     };
 
+    // Settings that the status page can change; a saved settings file wins over the arguments.
+    let tunables = settings::init(
+        Tunables {
+            prompt: args.prompt.clone(),
+            model_name: args.model_name.clone(),
+            parallel: args.max_concurrent.clamp(1, settings::MAX_PARALLEL),
+            reasoning_effort: args.reasoning_effort.clone(),
+        },
+        args.settings_file.clone(),
+    );
+
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(args.timeout))
         .default_headers(default_headers())
@@ -96,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.hosts.clone(),
         args.interface,
         http_client,
-        args.model_name.clone(),
+        tunables.model_name.clone(),
         args.timeout,
         NonZeroU32::new(args.max_retries),
         Duration::from_secs(args.retry_delay_seconds),
@@ -104,6 +116,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.api_key.clone(),
         args.max_image_size,
     ));
+
+    status::set_host_manager(Arc::clone(&host_manager));
 
     if !args.no_preflight_model_check
         && let Err(err) = host_manager
