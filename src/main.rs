@@ -2,6 +2,7 @@
 
 use clap::Parser as _;
 use immich_analyze::{
+    actions,
     args::{Args, OverwritePolicy},
     asset_processing::{display_results, process_assets_concurrently},
     config::MonitorConfig,
@@ -130,6 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     status::set_host_manager(Arc::clone(&host_manager));
+    actions::configure(Arc::clone(&immich_api_provider), args.combined);
 
     if !args.no_preflight_model_check
         && let Err(err) = host_manager
@@ -176,24 +178,29 @@ async fn run_combined_mode(
         let locale_clone = locale.to_owned();
         let host_manager_clone = Arc::clone(&host_manager);
         tokio::spawn(async move {
-            println!("{}", rust_i18n::t!("main.processing_existing_images"));
-            if let Err(err) = run_batch_mode(
-                &args_clone,
-                &immich_api_provider_clone,
-                &locale_clone,
-                host_manager_clone,
-            )
-            .await
-            {
-                eprintln!(
-                    "{}",
-                    rust_i18n::t!(
-                        "error.batch_mode_failed",
-                        error = format_error_chain(err.as_ref())
-                    )
-                );
+            // One pass over the library, then another each time the status page asks for one.
+            loop {
+                let generation = actions::generation();
+                println!("{}", rust_i18n::t!("main.processing_existing_images"));
+                if let Err(err) = run_batch_mode(
+                    &args_clone,
+                    &immich_api_provider_clone,
+                    &locale_clone,
+                    Arc::clone(&host_manager_clone),
+                )
+                .await
+                {
+                    eprintln!(
+                        "{}",
+                        rust_i18n::t!(
+                            "error.batch_mode_failed",
+                            error = format_error_chain(err.as_ref())
+                        )
+                    );
+                }
+                println!("{}", rust_i18n::t!("main.batch_mode_completed"));
+                actions::wait_for_new_pass(generation).await;
             }
-            println!("{}", rust_i18n::t!("main.batch_mode_completed"));
         })
     };
     println!(

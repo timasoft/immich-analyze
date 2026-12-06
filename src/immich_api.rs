@@ -339,8 +339,69 @@ impl ApiProvider {
         &self,
         since: Option<String>,
     ) -> Result<Vec<AssetRef>, AnalysisError> {
+        let mut filters = serde_json::Map::new();
+        if let Some(since_val) = since {
+            filters.insert(
+                "createdAfter".to_owned(),
+                serde_json::Value::String(since_val),
+            );
+        }
         let mut all_assets = Vec::new();
         let mut skipped = 0_usize;
+        for item in self.search_items(&filters).await? {
+            if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
+                skipped = skipped.saturating_add(1);
+                debug!("Skipping asset {} without a generated thumbnail", item.id);
+                continue;
+            }
+            let asset_id = Uuid::parse_str(&item.id).map_err(|_| AnalysisError::InvalidUuid {
+                asset_id: item.id.clone(),
+            })?;
+            all_assets.push(AssetRef { id: asset_id });
+        }
+
+        if skipped > 0 {
+            info!("Skipped {skipped} asset(s) without a generated thumbnail");
+        }
+
+        Ok(all_assets)
+    }
+
+    /// Finds the assets whose description contains `text` (as Immich's description search
+    /// matches it), with their current description. Searches every API key's library.
+    ///
+    /// Calls `POST /api/search/metadata` (requires `asset.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the search URL cannot be built,
+    /// [`AnalysisError::HttpClientError`] or [`AnalysisError::HttpError`] when a request fails,
+    /// and [`AnalysisError::JsonParsing`] when a response cannot be read.
+    pub async fn find_by_description(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(Uuid, String)>, AnalysisError> {
+        let mut filters = serde_json::Map::new();
+        filters.insert(
+            "description".to_owned(),
+            serde_json::Value::String(text.to_owned()),
+        );
+        Ok(self
+            .search_items(&filters)
+            .await?
+            .into_iter()
+            .filter_map(|item| {
+                let description = item.exif_info?.description?;
+                Some((Uuid::parse_str(&item.id).ok()?, description))
+            })
+            .collect())
+    }
+
+    /// Runs `POST /api/search/metadata` with `filters` for every API key, following pages.
+    async fn search_items(
+        &self,
+        filters: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<AssetResponse>, AnalysisError> {
+        let mut items = Vec::new();
 
         let search_url = self.base_url.join("/api/search/metadata").map_err(|err| {
             AnalysisError::InvalidConfig {
@@ -356,13 +417,8 @@ impl ApiProvider {
                     "size": Self::PAGE_SIZE,
                     "withExif": true,
                 });
-                if let Some(since_val) = &since
-                    && let Some(obj) = body.as_object_mut()
-                {
-                    obj.insert(
-                        "createdAfter".to_owned(),
-                        serde_json::Value::String(since_val.clone()),
-                    );
+                if let Some(obj) = body.as_object_mut() {
+                    obj.extend(filters.clone());
                 }
 
                 let response = client
@@ -403,34 +459,16 @@ impl ApiProvider {
                 if search_result.assets.items.is_empty() {
                     break;
                 }
-
-                for item in search_result.assets.items {
-                    if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
-                        skipped = skipped.saturating_add(1);
-                        debug!("Skipping asset {} without a generated thumbnail", item.id);
-                        continue;
-                    }
-
-                    let asset_id =
-                        Uuid::parse_str(&item.id).map_err(|_| AnalysisError::InvalidUuid {
-                            asset_id: item.id.clone(),
-                        })?;
-
-                    all_assets.push(AssetRef { id: asset_id });
-                }
-
-                if search_result.assets.next_page.is_none() {
+                let last_page = search_result.assets.next_page.is_none();
+                items.extend(search_result.assets.items);
+                if last_page {
                     break;
                 }
                 page = page.saturating_add(1);
             }
         }
 
-        if skipped > 0 {
-            info!("Skipped {skipped} asset(s) without a generated thumbnail");
-        }
-
-        Ok(all_assets)
+        Ok(items)
     }
 
     /// Gets the raw thumbnail bytes for an asset.

@@ -1,4 +1,5 @@
 use crate::{
+    actions,
     config::ProcessingContext,
     error::AnalysisError,
     health::mark_activity,
@@ -94,97 +95,112 @@ pub async fn process_assets_concurrently(
     progress: Arc<Mutex<Indicator>>,
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
-    stream::iter(assets.into_iter().map(|asset| {
-        let progress_clone = Arc::clone(&progress);
-        let lang = locale.to_owned();
-        let asset_id = asset.id;
-        let host_manager_clone = Arc::clone(&host_manager);
+    // A new pass requested from the status page ends this one: no further asset is started.
+    let generation = actions::generation();
+    let current_pass = move || actions::generation() == generation;
+    stream::iter(
+        assets
+            .into_iter()
+            .take_while(move |_| current_pass())
+            .map(|asset| {
+                let progress_clone = Arc::clone(&progress);
+                let lang = locale.to_owned();
+                let asset_id = asset.id;
+                let host_manager_clone = Arc::clone(&host_manager);
 
-        async move {
-            status::wait_while_paused().await;
-            // The status page can change these while running: read them per asset.
-            let _slot = settings::acquire_slot().await;
-            let prompt = settings::prompt_or(&args.prompt);
-            let overwrite_policy = settings::get(
-                |tunables| tunables.overwrite_policy,
-                args.effective_overwrite_policy(),
-            );
-            let thumbnail_size =
-                settings::get(|tunables| tunables.thumbnail_size, args.thumbnail_size);
-            let enrich_prompt =
-                settings::get(|tunables| tunables.enrich_prompt, args.enrich_prompt);
-            rust_i18n::set_locale(&lang);
-            mark_activity();
-            let thumbnail_data = match immich_api_provider
-                .clone()
-                .get_thumbnail_bytes(&asset_id, thumbnail_size)
-                .await
-            {
-                Ok(thumbnail_data) => thumbnail_data,
-                Err(err) => {
-                    status::asset_finished(
-                        asset_id,
-                        Source::Batch,
-                        Outcome::Failed(err.user_message()),
+                async move {
+                    status::wait_while_paused().await;
+                    // The status page can change these while running: read them per asset.
+                    let _slot = settings::acquire_slot().await;
+                    if !current_pass() {
+                        return (
+                            asset_id.to_string(),
+                            Err(AnalysisError::AlreadyProcessed { asset_id }),
+                        );
+                    }
+                    let prompt = settings::prompt_or(&args.prompt);
+                    let overwrite_policy = settings::get(
+                        |tunables| tunables.overwrite_policy,
+                        args.effective_overwrite_policy(),
                     );
-                    let failed_asset_id = asset_id.to_string();
+                    let thumbnail_size =
+                        settings::get(|tunables| tunables.thumbnail_size, args.thumbnail_size);
+                    let enrich_prompt =
+                        settings::get(|tunables| tunables.enrich_prompt, args.enrich_prompt);
+                    rust_i18n::set_locale(&lang);
+                    mark_activity();
+                    let thumbnail_data = match immich_api_provider
+                        .clone()
+                        .get_thumbnail_bytes(&asset_id, thumbnail_size)
+                        .await
+                    {
+                        Ok(thumbnail_data) => thumbnail_data,
+                        Err(err) => {
+                            status::asset_finished(
+                                asset_id,
+                                Source::Batch,
+                                Outcome::Failed(err.user_message()),
+                            );
+                            let failed_asset_id = asset_id.to_string();
+                            progress_clone
+                                .lock()
+                                .await
+                                .set_message_and_inc(&rust_i18n::t!(
+                                    "progress.error",
+                                    asset_id = failed_asset_id,
+                                    error = err.user_message()
+                                ));
+
+                            return (failed_asset_id, Err(err));
+                        }
+                    };
                     progress_clone
                         .lock()
                         .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.error",
-                            asset_id = failed_asset_id,
-                            error = err.user_message()
-                        ));
+                        .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
 
-                    return (failed_asset_id, Err(err));
-                }
-            };
-            progress_clone
-                .lock()
-                .await
-                .set_message(&rust_i18n::t!("progress.processing", asset_id = asset_id));
+                    let ctx = ProcessingContext::new(
+                        immich_api_provider,
+                        &prompt,
+                        &host_manager_clone,
+                        overwrite_policy,
+                        enrich_prompt,
+                        args.preserve_human,
+                        args.disable_ai_wrapper,
+                    );
 
-            let ctx = ProcessingContext::new(
-                immich_api_provider,
-                &prompt,
-                &host_manager_clone,
-                overwrite_policy,
-                enrich_prompt,
-                args.preserve_human,
-                args.disable_ai_wrapper,
-            );
-
-            status::asset_started(asset_id, Source::Batch, thumbnail_data.clone());
-            let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
-            status::asset_finished(asset_id, Source::Batch, outcome_of(&result));
-            match &result {
-                Err(
-                    AnalysisError::AlreadyProcessed { .. }
-                    | AnalysisError::AssetNotFound { .. }
-                    | AnalysisError::PermanentlyRejected { .. },
-                ) => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_dec_total(&rust_i18n::t!(
-                            "progress.skipped",
-                            asset_id = asset_id
-                        ));
+                    status::asset_started(asset_id, Source::Batch, thumbnail_data.clone());
+                    let result =
+                        process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
+                    status::asset_finished(asset_id, Source::Batch, outcome_of(&result));
+                    match &result {
+                        Err(
+                            AnalysisError::AlreadyProcessed { .. }
+                            | AnalysisError::AssetNotFound { .. }
+                            | AnalysisError::PermanentlyRejected { .. },
+                        ) => {
+                            progress_clone
+                                .lock()
+                                .await
+                                .set_message_and_dec_total(&rust_i18n::t!(
+                                    "progress.skipped",
+                                    asset_id = asset_id
+                                ));
+                        }
+                        _ => {
+                            progress_clone
+                                .lock()
+                                .await
+                                .set_message_and_inc(&rust_i18n::t!(
+                                    "progress.finished",
+                                    asset_id = asset_id
+                                ));
+                        }
+                    }
+                    (asset_id.to_string(), result)
                 }
-                _ => {
-                    progress_clone
-                        .lock()
-                        .await
-                        .set_message_and_inc(&rust_i18n::t!(
-                            "progress.finished",
-                            asset_id = asset_id
-                        ));
-                }
-            }
-            (asset_id.to_string(), result)
-        }
-    }))
+            }),
+    )
     // Concurrency is limited by `settings::acquire_slot`, which the status page can change.
     .buffer_unordered(settings::MAX_PARALLEL.max(args.max_concurrent))
     .collect::<Vec<_>>()

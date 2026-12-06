@@ -258,6 +258,7 @@ impl Tracker {
         Snapshot {
             now,
             paused: is_paused(),
+            actions: crate::actions::view(),
             started_at: self.started_at,
             immich_url: immich_url.map(|url| url.trim_end_matches('/').to_owned()),
             batch: BatchSnapshot {
@@ -328,6 +329,7 @@ struct FinishedSnapshot {
 struct Snapshot {
     now: u64,
     paused: bool,
+    actions: crate::actions::State,
     started_at: u64,
     immich_url: Option<String>,
     batch: BatchSnapshot,
@@ -361,10 +363,10 @@ pub fn set_paused(paused: bool) {
     }
 }
 
-/// Waits until processing is not paused. Keeps the health check green meanwhile: a paused
-/// process is not a hung one.
+/// Waits until processing is neither paused nor waiting for an erase to finish. Keeps the
+/// health check green meanwhile: a paused process is not a hung one.
 pub async fn wait_while_paused() {
-    while is_paused() {
+    while is_paused() || crate::actions::is_erasing() {
         mark_activity();
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -384,9 +386,13 @@ fn tracker() -> MutexGuard<'static, Tracker> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Records that the initial pass is fetching the list of assets (this can take minutes).
+/// Records that a pass over the library is fetching the list of assets (this can take
+/// minutes); the counters of the previous pass are cleared.
 pub fn set_batch_listing() {
-    tracker().batch_listing = true;
+    let mut state = tracker();
+    state.batch_listing = true;
+    state.batch_total = None;
+    state.batch = Counters::default();
 }
 
 /// Records how many assets the initial pass over the library will go through.
@@ -475,7 +481,12 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
     if method == "POST" {
         if !matches!(
             path,
-            "/api/pause" | "/api/resume" | "/api/settings" | "/api/settings/reset"
+            "/api/pause"
+                | "/api/resume"
+                | "/api/settings"
+                | "/api/settings/reset"
+                | "/api/actions/new-pass"
+                | "/api/actions/erase-ai"
         ) {
             return not_found;
         }
@@ -507,6 +518,10 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
                 json_status()
             }
             "/api/settings/reset" => settings_response(settings::reset()),
+            "/api/actions/new-pass" => {
+                action_response(crate::actions::request_new_pass(), immich_url)
+            }
+            "/api/actions/erase-ai" => action_response(crate::actions::start_erase(), immich_url),
             _ => settings_response(
                 serde_json::from_str::<Tunables>(body)
                     .map_err(|err| format!("Invalid settings: {err}"))
@@ -542,6 +557,23 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
                 cache_control: "private, max-age=3600",
                 body: bytes,
             }),
+    }
+}
+
+fn action_response(result: Result<(), String>, immich_url: Option<&str>) -> Response {
+    match result {
+        Ok(()) => Response {
+            status: "200 OK",
+            content_type: "application/json",
+            cache_control: "no-store",
+            body: Bytes::from(snapshot_json(immich_url)),
+        },
+        Err(message) => Response {
+            status: "409 Conflict",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: "no-store",
+            body: Bytes::from(message),
+        },
     }
 }
 

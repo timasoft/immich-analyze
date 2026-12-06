@@ -359,7 +359,11 @@ Set a port to follow a long run from a browser: the assets being described right
 
 A button pauses and resumes processing (`POST /api/pause`, `POST /api/resume`, with `Content-Type: application/json`). Pausing lets the assets in progress finish and starts no new one; monitor mode stops polling and catches up after resuming. The pause is not saved: processing always starts running.
 
-A **Settings** panel changes, while running, the prompt, the model (picked from the models the hosts serve), the number of assets processed in parallel, the reasoning effort, which assets to describe (overwrite policy), prompt enrichment, the Immich rendition and the image size sent to the model, the timeout and the retries. Changes apply to the next assets; descriptions already written are not touched. Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
+A **Settings** panel changes, while running, the prompt, the model (picked from the models the hosts serve), the number of assets processed in parallel, the reasoning effort, which assets to describe (overwrite policy), prompt enrichment, the Immich rendition and the image size sent to the model, the timeout and the retries. Changes apply to the next assets; descriptions already written are not touched. Two **Actions** need combined mode for the second one to restart:
+- **New pass over the library** stops the current pass (assets already started finish) and starts again from the beginning of the library: useful after changing the prompt with the overwrite policy set to `all`.
+- **Erase AI descriptions and start over** waits for the assets in progress, removes every `[AI]...[/AI]` block from the library (text written by hand around them is kept; every API key's library is covered), then starts a new pass.
+
+Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
 
 ```yaml
     environment:
