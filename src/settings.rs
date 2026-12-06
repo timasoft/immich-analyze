@@ -326,6 +326,19 @@ pub async fn acquire_slot() -> Slot {
     }
 }
 
+/// Waits until no processing slot is held: every asset that was being processed is done.
+pub async fn wait_until_idle() {
+    loop {
+        let notified = std::pin::pin!(SLOT_FREED.notified());
+        let mut notified = notified;
+        notified.as_mut().enable();
+        if IN_USE.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        notified.await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_PARALLEL, Tunables};

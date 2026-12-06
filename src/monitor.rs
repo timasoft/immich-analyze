@@ -304,7 +304,7 @@ async fn handle_api_poll(
                     let config_clone = config.clone();
 
                     tokio::spawn(async move {
-                        let _slot = settings::acquire_slot().await;
+                        let _slot = status::acquire_slot().await;
                         rust_i18n::set_locale(&config_clone.lang);
 
                         let thumbnail_data = match bg_ctx_clone

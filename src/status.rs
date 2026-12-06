@@ -372,6 +372,21 @@ pub async fn wait_while_paused() {
     }
 }
 
+/// Waits until processing may run (see [`wait_while_paused`]), then for a processing slot.
+///
+/// An erase that starts meanwhile wins: the slot is given back and the wait starts again, so
+/// that no description is written while the erase is looking for AI blocks.
+pub async fn acquire_slot() -> crate::settings::Slot {
+    loop {
+        wait_while_paused().await;
+        let slot = crate::settings::acquire_slot().await;
+        if !crate::actions::is_erasing() {
+            return slot;
+        }
+        drop(slot);
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -109,9 +109,8 @@ pub async fn process_assets_concurrently(
                 let host_manager_clone = Arc::clone(&host_manager);
 
                 async move {
-                    status::wait_while_paused().await;
+                    let _slot = status::acquire_slot().await;
                     // The status page can change these while running: read them per asset.
-                    let _slot = settings::acquire_slot().await;
                     if !current_pass() {
                         return (
                             asset_id.to_string(),
@@ -201,7 +200,7 @@ pub async fn process_assets_concurrently(
                 }
             }),
     )
-    // Concurrency is limited by `settings::acquire_slot`, which the status page can change.
+    // Concurrency is limited by `status::acquire_slot`, which the status page can change.
     .buffer_unordered(settings::MAX_PARALLEL.max(args.max_concurrent))
     .collect::<Vec<_>>()
     .await

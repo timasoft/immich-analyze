@@ -4,7 +4,7 @@
 //! finish) and starts another from the beginning; it needs combined mode, where the pass runs
 //! in a loop. *Erasing the AI descriptions* removes every `[AI]...[/AI]` block from the
 //! library, keeping human-written text, then starts a new pass. Processing waits while the
-//! erase runs.
+//! erase runs, and the erase starts once the assets being processed are done.
 
 use crate::immich_api::ApiProvider;
 use crate::utils::remove_ai_blocks;
@@ -152,6 +152,9 @@ pub fn start_erase() -> Result<(), String> {
     };
     info!("Erasing all AI descriptions, requested from the status page");
     tokio::spawn(async move {
+        // Assets already being processed would write their description after the search:
+        // wait for them (no new one starts during the erase).
+        crate::settings::wait_until_idle().await;
         let result = erase(&api).await;
         {
             let mut state = progress();
