@@ -363,6 +363,8 @@ A **Settings** panel changes, while running, the prompt, the model (picked from 
 - **New pass over the library** stops the current pass (assets already started finish) and starts again from the beginning of the library: useful after changing the prompt with the overwrite policy set to `all`.
 - **Erase AI descriptions and start over** waits for the assets in progress, removes every `[AI]...[/AI]` block from the library (text written by hand around them is kept; every API key's library is covered), then starts a new pass.
 
+**Try these settings on a photo** (in the Settings panel) describes one photo — pasted Immich link or ID, a random photo, or "try" next to a recent result — with the settings being edited, saved or not, and shows the description, the time it took and the exact prompt sent (after enrichment). Nothing is written to Immich, and the settings in effect do not change.
+
 Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
 
 ```yaml

@@ -396,6 +396,62 @@ impl ApiProvider {
             .collect())
     }
 
+    /// Picks a random asset that has a thumbnail, from the first library that has one.
+    ///
+    /// Calls `POST /api/search/random` (requires `asset.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the URL cannot be built,
+    /// [`AnalysisError::HttpError`] or [`AnalysisError::HttpClientError`] when no library
+    /// answers, and [`AnalysisError::JsonParsing`] when an answer cannot be read.
+    pub async fn random_asset(&self) -> Result<Option<Uuid>, AnalysisError> {
+        let url = self.base_url.join("/api/search/random").map_err(|err| {
+            AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            }
+        })?;
+        let mut last_error = None;
+        for client in &self.clients {
+            let response = client
+                .post(url.clone())
+                .json(&serde_json::json!({ "size": 5_i32, "type": "IMAGE" }))
+                .send()
+                .await;
+            match response {
+                Ok(resp) if resp.status().is_success() => {
+                    let items: Vec<AssetResponse> =
+                        resp.json()
+                            .await
+                            .map_err(|err| AnalysisError::JsonParsing {
+                                subject: Subject::AssetsList,
+                                error: format_error_chain(&err),
+                            })?;
+                    if let Some(id) = items
+                        .into_iter()
+                        .filter(|item| item.thumbhash.as_ref().is_some_and(|hash| !hash.is_empty()))
+                        .find_map(|item| Uuid::parse_str(&item.id).ok())
+                    {
+                        return Ok(Some(id));
+                    }
+                }
+                Ok(resp) => {
+                    last_error = Some(AnalysisError::HttpError {
+                        status: resp.status(),
+                        subject: Subject::AssetsList,
+                        response: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                Err(err) => {
+                    last_error = Some(AnalysisError::HttpClientError {
+                        asset_id: None,
+                        error: format_error_chain(&err),
+                    });
+                }
+            }
+        }
+        last_error.map_or(Ok(None), Err)
+    }
+
     /// Runs `POST /api/search/metadata` with `filters` for every API key, following pages.
     async fn search_items(
         &self,

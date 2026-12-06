@@ -65,6 +65,12 @@ pub fn configure(api: Arc<ApiProvider>, restartable: bool) {
     RESTARTABLE.store(restartable, Ordering::Relaxed);
 }
 
+/// The Immich client, once configured.
+#[must_use]
+pub fn api() -> Option<Arc<ApiProvider>> {
+    API.get().map(Arc::clone)
+}
+
 /// Number of the current pass; it changes when a new pass is requested.
 #[must_use]
 pub fn generation() -> u64 {

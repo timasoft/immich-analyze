@@ -487,6 +487,8 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
                 | "/api/settings/reset"
                 | "/api/actions/new-pass"
                 | "/api/actions/erase-ai"
+                | "/api/try"
+                | "/api/random-asset"
         ) {
             return not_found;
         }
@@ -522,11 +524,13 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
                 action_response(crate::actions::request_new_pass(), immich_url)
             }
             "/api/actions/erase-ai" => action_response(crate::actions::start_erase(), immich_url),
-            _ => settings_response(
+            "/api/settings" => settings_response(
                 serde_json::from_str::<Tunables>(body)
                     .map_err(|err| format!("Invalid settings: {err}"))
                     .and_then(|tunables| settings::update(&tunables)),
             ),
+            // `/api/try` and `/api/random-asset` are answered asynchronously in `serve`.
+            _ => not_found,
         };
     }
     if method != "GET" {
@@ -627,6 +631,125 @@ async fn read_request(stream: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&data).into_owned())
 }
 
+/// A prompt to try on one asset, with the settings being edited.
+#[derive(serde::Deserialize)]
+struct TryRequest {
+    /// Asset ID, or any text containing it (an Immich link).
+    asset: String,
+    settings: Tunables,
+}
+
+#[derive(Serialize)]
+struct TryResult {
+    asset_id: Uuid,
+    description: String,
+    prompt: String,
+    seconds: f64,
+    thumbnail: String,
+}
+
+/// Finds the first UUID in a text, such as an Immich link to a photo.
+#[must_use]
+pub fn find_asset_id(text: &str) -> Option<Uuid> {
+    text.split(|character: char| !(character.is_ascii_hexdigit() || character == '-'))
+        .find_map(|part| Uuid::parse_str(part).ok())
+}
+
+fn text_response(status: &'static str, message: String) -> Response {
+    Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        cache_control: "no-store",
+        body: Bytes::from(message),
+    }
+}
+
+fn json_response<T: Serialize>(value: &T) -> Response {
+    Response {
+        status: "200 OK",
+        content_type: "application/json",
+        cache_control: "no-store",
+        body: Bytes::from(serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())),
+    }
+}
+
+/// Describes one asset with the settings being edited, without writing anything to Immich.
+async fn try_response(body: &str) -> Response {
+    let request: TryRequest = match serde_json::from_str(body) {
+        Ok(request) => request,
+        Err(err) => return text_response("400 Bad Request", format!("Invalid request: {err}")),
+    };
+    if let Err(message) = request.settings.validate() {
+        return text_response("400 Bad Request", message);
+    }
+    let Some(asset_id) = find_asset_id(&request.asset) else {
+        return text_response(
+            "400 Bad Request",
+            "No asset ID found (paste an Immich photo link or ID)".to_owned(),
+        );
+    };
+    let (Some(api), Some(host_manager)) = (crate::actions::api(), HOST_MANAGER.get()) else {
+        return text_response("503 Service Unavailable", "Not ready yet".to_owned());
+    };
+    let tunables = request.settings;
+    let thumbnail = match api
+        .get_thumbnail_bytes(&asset_id, tunables.thumbnail_size)
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => return text_response("502 Bad Gateway", err.user_message()),
+    };
+    let context = crate::config::ProcessingContext::new(
+        &api,
+        &tunables.prompt,
+        host_manager,
+        tunables.overwrite_policy,
+        tunables.enrich_prompt,
+        false,
+        false,
+    );
+    let prompt = crate::prompt_enricher::enrich_prompt_if_needed(&context, &asset_id)
+        .await
+        .unwrap_or_else(|| tunables.prompt.clone());
+    let options = crate::host_manager::RequestOptions {
+        model_name: tunables.model_name.clone(),
+        reasoning_effort: tunables.reasoning_effort.clone(),
+        timeout: tunables.timeout,
+        max_retries: std::num::NonZeroU32::new(1),
+        retry_delay: Duration::from_secs(0),
+        max_image_size: tunables.max_image_size,
+    };
+    let started = std::time::Instant::now();
+    match host_manager
+        .analyze_image_with(thumbnail.clone(), &prompt, asset_id, &options)
+        .await
+    {
+        Ok(analysis) => json_response(&TryResult {
+            asset_id,
+            description: analysis.description,
+            prompt,
+            seconds: started.elapsed().as_secs_f64(),
+            thumbnail: format!(
+                "data:{};base64,{}",
+                image_content_type(&thumbnail),
+                STANDARD.encode(&thumbnail)
+            ),
+        }),
+        Err(err) => text_response("502 Bad Gateway", err.user_message()),
+    }
+}
+
+async fn random_response() -> Response {
+    let Some(api) = crate::actions::api() else {
+        return text_response("503 Service Unavailable", "Not ready yet".to_owned());
+    };
+    match api.random_asset().await {
+        Ok(Some(asset_id)) => json_response(&asset_id),
+        Ok(None) => text_response("404 Not Found", "No asset found".to_owned()),
+        Err(err) => text_response("502 Bad Gateway", err.user_message()),
+    }
+}
+
 async fn models_response() -> Response {
     let models = match HOST_MANAGER.get() {
         Some(host_manager) => host_manager.available_models().await,
@@ -702,8 +825,21 @@ async fn serve(mut stream: TcpStream, config: Arc<PageConfig>) {
             .await;
         return;
     }
+    let sends_json = request
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .any(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("content-type")
+                && value.trim().starts_with("application/json")
+        });
+    let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
     let response = if request.starts_with("GET /api/models ") {
         models_response().await
+    } else if request.starts_with("POST /api/try ") && sends_json {
+        try_response(body).await
+    } else if request.starts_with("POST /api/random-asset ") && sends_json {
+        random_response().await
     } else {
         route(&request, config.immich_url.as_deref())
     };
@@ -773,7 +909,9 @@ pub async fn start_status_server(config: PageConfig) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, RECENT_CAPACITY, Source, Tracker, authorized, is_paused, route};
+    use super::{
+        Outcome, RECENT_CAPACITY, Source, Tracker, authorized, find_asset_id, is_paused, route,
+    };
     use bytes::Bytes;
     use uuid::Uuid;
 
@@ -902,5 +1040,19 @@ mod tests {
         assert!(authorized(good, "admin", Some("secret")));
         assert!(!authorized(bad, "admin", Some("secret")));
         assert!(!authorized(good, "other", Some("secret")));
+    }
+
+    #[test]
+    fn asset_id_is_found_in_an_immich_link() {
+        let id = "8d9a8710-7da2-4f62-90fc-ccb91b04d101";
+        assert_eq!(
+            find_asset_id(&format!("https://immich.example.com/photos/{id}?x=1")),
+            Some(Uuid::parse_str(id).expect("valid UUID"))
+        );
+        assert_eq!(
+            find_asset_id(id).map(|found| found.to_string()),
+            Some(id.to_owned())
+        );
+        assert_eq!(find_asset_id("no id here"), None);
     }
 }
