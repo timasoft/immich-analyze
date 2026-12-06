@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use log::{debug, warn};
-use regex::Regex;
+use regex::{NoExpand, Regex};
 use reqwest::{
     StatusCode,
     header::{HeaderMap, HeaderValue, USER_AGENT},
@@ -88,6 +88,17 @@ pub fn get_system_locale() -> String {
 }
 
 static AI_BLOCK_PATTERN: OnceLock<Regex> = OnceLock::new();
+
+/// Removes every `[AI]...[/AI]` block from a description, keeping the text written around
+/// them. An unterminated `[AI]` block (left by an interrupted write) is removed up to the end.
+#[must_use]
+pub fn remove_ai_blocks(description: &str) -> String {
+    let without_blocks = get_ai_block_pattern().replace_all(description, NoExpand(""));
+    let kept = without_blocks
+        .split_once("[AI]")
+        .map_or_else(|| without_blocks.as_ref(), |(before, _)| before);
+    kept.trim().to_owned()
+}
 
 /// Returns the regex matching `[AI]...[/AI]` blocks in stored descriptions.
 ///

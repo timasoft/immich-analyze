@@ -113,6 +113,28 @@ if [[ "$IMMICH_ANALYZE_HEALTH_PORT" =~ ^[0-9]+$ ]]; then
     args+=("--health-port" "$IMMICH_ANALYZE_HEALTH_PORT")
 fi
 
+if [ -n "$IMMICH_ANALYZE_REASONING_EFFORT" ]; then
+    args+=("--reasoning-effort" "$IMMICH_ANALYZE_REASONING_EFFORT")
+fi
+
+if [ -n "$IMMICH_ANALYZE_SETTINGS_FILE" ]; then
+    args+=("--settings-file" "$IMMICH_ANALYZE_SETTINGS_FILE")
+fi
+
+if [[ "$IMMICH_ANALYZE_STATUS_PORT" =~ ^[0-9]+$ ]]; then
+    args+=("--status-port" "$IMMICH_ANALYZE_STATUS_PORT")
+fi
+
+if [ -n "$IMMICH_ANALYZE_STATUS_USER" ]; then
+    args+=("--status-user" "$IMMICH_ANALYZE_STATUS_USER")
+fi
+
+# IMMICH_ANALYZE_STATUS_PASSWORD is read from the environment by clap - not passed as an argument
+
+if [ -n "$IMMICH_ANALYZE_STATUS_BIND" ]; then
+    args+=("--status-bind" "$IMMICH_ANALYZE_STATUS_BIND")
+fi
+
 if [[ "$IMMICH_ANALYZE_API_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
     args+=("--api-poll-interval" "$IMMICH_ANALYZE_API_POLL_INTERVAL")
 fi

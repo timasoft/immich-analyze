@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>immich-analyze</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #4250af; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --card: #1a1f26; --text: #e6e9ef; --muted: #98a2b3; --line: #2a313b;
+            --accent: #8f9cf5; --ok: #66bb6a; --warn: #ffb74d; --bad: #ef5350; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 28px 0 10px; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .bar { height: 12px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 12px 0 8px; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .6s; }
+  .big { font-size: 28px; font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+  .thumb { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: var(--line); display: block; }
+  .item { display: grid; grid-template-columns: 160px 1fr; gap: 14px; align-items: start; }
+  .item + .item { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+  .desc { white-space: pre-line; margin: 6px 0 0; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; }
+  .described { color: var(--ok); } .blocked { color: var(--warn); } .failed { color: var(--bad); }
+  a { color: var(--accent); }
+  .empty { color: var(--muted); font-style: italic; }
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; padding: 5px 14px; border-radius: 8px; border: 1px solid var(--accent);
+           background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .running { color: var(--ok); } .paused { color: var(--warn); }
+  details.card { margin-top: 16px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .form { display: grid; gap: 12px; margin-top: 14px; }
+  .form label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+  .form textarea, .form input, .form select { font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .form textarea { min-height: 220px; resize: vertical; font-size: 14px; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .ok { color: var(--ok); } .err { color: var(--bad); }
+  fieldset.try { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  fieldset.try legend { padding: 0 6px; font-weight: 600; }
+  .try-link { font-size: 13px; margin-left: 6px; cursor: pointer; }
+  button.danger { border-color: var(--bad); color: var(--bad); }
+  .form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+  @media (max-width: 600px) { .item { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>immich-analyze</h1>
+    <div class="controls">
+      <span class="badge" id="state"></span>
+      <button id="toggle" type="button" hidden></button>
+      <span class="muted" id="updated"></span>
+    </div>
+  </header>
+
+  <section class="card" style="margin-top:16px">
+    <div class="big" id="progress-text">…</div>
+    <div class="bar"><div id="progress-bar"></div></div>
+    <div class="muted" id="progress-detail"></div>
+    <div class="stats">
+      <div class="stat"><span data-i18n="rate"></span><b id="rate">–</b></div>
+      <div class="stat"><span data-i18n="eta"></span><b id="eta">–</b></div>
+      <div class="stat"><span data-i18n="described"></span><b id="described">–</b></div>
+      <div class="stat"><span data-i18n="skipped"></span><b id="skipped">–</b></div>
+      <div class="stat"><span data-i18n="blocked"></span><b id="blocked">–</b></div>
+      <div class="stat"><span data-i18n="failed"></span><b id="failed">–</b></div>
+      <div class="stat"><span data-i18n="uptime"></span><b id="uptime">–</b></div>
+    </div>
+  </section>
+
+  <details class="card" id="settings-panel">
+    <summary data-i18n="settings"></summary>
+    <form class="form" id="settings-form">
+      <label><span data-i18n="prompt"></span><textarea id="set-prompt" spellcheck="false"></textarea></label>
+      <div class="row">
+        <label><span data-i18n="model"></span><select id="set-model"></select></label>
+        <label><span data-i18n="parallel"></span><input id="set-parallel" type="number" min="1" step="1"></label>
+        <label><span data-i18n="reasoning"></span><select id="set-reasoning"></select></label>
+      </div>
+      <div class="row">
+        <label><span data-i18n="overwrite"></span><select id="set-overwrite">
+          <option value="missing-ai" data-i18n="overwriteMissingAi"></option>
+          <option value="all" data-i18n="overwriteAll"></option>
+          <option value="none" data-i18n="overwriteNone"></option>
+        </select></label>
+        <label><span data-i18n="thumbnailSize"></span><select id="set-thumbnail">
+          <option value="thumbnail">thumbnail</option><option value="preview">preview</option><option value="fullsize">fullsize</option>
+        </select></label>
+        <label><span data-i18n="maxImageSize"></span><input id="set-max-image" type="number" min="128" max="8192" step="64"></label>
+      </div>
+      <div class="row">
+        <label><span data-i18n="timeout"></span><input id="set-timeout" type="number" min="10" max="3600"></label>
+        <label><span data-i18n="retries"></span><input id="set-retries" type="number" min="0" max="20"></label>
+        <label><span data-i18n="retryDelay"></span><input id="set-retry-delay" type="number" min="0" max="600"></label>
+      </div>
+      <label class="check"><input id="set-enrich" type="checkbox"> <span data-i18n="enrich"></span></label>
+      <div class="muted" data-i18n="applyNote"></div>
+      <div class="actions">
+        <button type="submit" data-i18n="save"></button>
+        <button type="button" class="secondary" id="set-reset" data-i18n="reset"></button>
+        <span id="set-message"></span>
+      </div>
+      <div class="muted" id="set-source"></div>
+      <fieldset class="try">
+        <legend data-i18n="tryTitle"></legend>
+        <div class="actions">
+          <input id="try-asset" type="text" data-i18n-placeholder="tryPlaceholder" style="flex:1;min-width:240px">
+          <button type="button" class="secondary" id="try-random" data-i18n="tryRandom"></button>
+          <button type="button" id="try-run" data-i18n="tryRun"></button>
+        </div>
+        <div class="muted" data-i18n="tryNote"></div>
+        <div class="item" id="try-result" hidden>
+          <img class="thumb" id="try-thumb" alt="">
+          <div>
+            <div class="muted" id="try-meta"></div>
+            <p class="desc" id="try-description"></p>
+            <details><summary class="muted" data-i18n="tryPrompt"></summary><p class="desc muted" id="try-prompt"></p></details>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+  </details>
+
+  <section class="card" style="margin-top:16px">
+    <div class="actions">
+      <strong data-i18n="actions"></strong>
+      <button type="button" class="secondary" id="act-new-pass" data-i18n="newPass"></button>
+      <button type="button" class="secondary danger" id="act-erase" data-i18n="eraseAi"></button>
+      <span id="act-message"></span>
+    </div>
+    <div class="muted" id="act-state" style="margin-top:8px"></div>
+  </section>
+
+  <h2 data-i18n="running"></h2>
+  <div class="grid" id="running"></div>
+
+  <h2 data-i18n="recent"></h2>
+  <div class="card" id="recent"></div>
+
+  <details class="card" id="history-panel">
+    <summary data-i18n="history"></summary>
+    <form class="actions" id="history-form" style="margin:12px 0">
+      <input id="history-query" type="search" data-i18n-placeholder="historySearch" style="flex:1;min-width:220px">
+      <button type="submit" data-i18n="historyGo"></button>
+    </form>
+    <div id="history-list"></div>
+    <div class="actions" style="margin-top:12px">
+      <button type="button" class="secondary" id="history-prev" data-i18n="previous"></button>
+      <span class="muted" id="history-page"></span>
+      <button type="button" class="secondary" id="history-next" data-i18n="next"></button>
+    </div>
+  </details>
+
+  <details class="card" id="log-panel">
+    <summary data-i18n="log"></summary>
+    <pre id="log" style="white-space:pre-wrap;font-size:12px;max-height:480px;overflow:auto;margin:12px 0 0"></pre>
+  </details>
+</main>
+<script>
+const STRINGS = {
+  en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
+        blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", history: "All AI descriptions", historySearch: "Word to find in the descriptions", historyGo: "Search", previous: "Previous", next: "Next", pageLabel: "page", noHistory: "No description found", log: "Log", tryTitle: "Try these settings on a photo", tryPlaceholder: "Immich photo link or ID", tryRandom: "Random photo", tryRun: "Describe", tryNote: "Uses the settings above, saved or not; nothing is written to Immich.", tryPrompt: "Prompt sent", tryHere: "try", seconds: "s", actions: "Actions", newPass: "New pass over the library", eraseAi: "Erase AI descriptions and start over", confirmNewPass: "Stop the current pass and start again from the beginning of the library?", confirmErase: "Remove every AI description from the library (text written by hand is kept), then describe everything again?", erasing: "Erasing AI descriptions", erased: "AI descriptions erased", notRestartable: "New passes need combined mode.", errorsLabel: "errors", overwrite: "Assets to describe", overwriteMissingAi: "without an AI description", overwriteAll: "all (rewrite AI descriptions)", overwriteNone: "without any description", thumbnailSize: "Immich image used", maxImageSize: "Size sent to the model (px)", timeout: "Timeout (s)", retries: "Attempts (0 = no limit)", retryDelay: "Delay between attempts (s)", enrich: "Add date, place, people and camera to the prompt", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
+        nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
+        open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
+        units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
+  fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
+        blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", history: "Toutes les descriptions de l\u2019IA", historySearch: "Mot à chercher dans les descriptions", historyGo: "Chercher", previous: "Précédente", next: "Suivante", pageLabel: "page", noHistory: "Aucune description trouvée", log: "Journal", tryTitle: "Essayer ces réglages sur une photo", tryPlaceholder: "Lien ou ID d\u2019une photo Immich", tryRandom: "Photo au hasard", tryRun: "Décrire", tryNote: "Utilise les réglages ci-dessus, enregistrés ou non ; rien n\u2019est écrit dans Immich.", tryPrompt: "Prompt envoyé", tryHere: "essayer", seconds: "s", actions: "Actions", newPass: "Repasser sur toute la photothèque", eraseAi: "Effacer les descriptions de l\u2019IA et tout refaire", confirmNewPass: "Arrêter le passage en cours et repartir du début de la photothèque ?", confirmErase: "Retirer toutes les descriptions de l\u2019IA de la photothèque (le texte écrit à la main est gardé), puis tout redécrire ?", erasing: "Effacement des descriptions de l\u2019IA", erased: "Descriptions de l\u2019IA effacées", notRestartable: "Les nouveaux passages demandent le mode combined.", errorsLabel: "erreurs", overwrite: "Photos à décrire", overwriteMissingAi: "sans description de l\u2019IA", overwriteAll: "toutes (réécrit les descriptions de l\u2019IA)", overwriteNone: "sans aucune description", thumbnailSize: "Image Immich utilisée", maxImageSize: "Taille envoyée au modèle (px)", timeout: "Délai d\u2019attente (s)", retries: "Essais (0 = sans limite)", retryDelay: "Délai entre essais (s)", enrich: "Ajouter la date, le lieu, les personnes et l\u2019appareil au prompt", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
+        nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
+        open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
+        units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
+  ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
+        blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", history: "Все описания ИИ", historySearch: "Слово для поиска в описаниях", historyGo: "Найти", previous: "Назад", next: "Далее", pageLabel: "страница", noHistory: "Описания не найдены", log: "Журнал", tryTitle: "Проверить настройки на фото", tryPlaceholder: "Ссылка или ID фото в Immich", tryRandom: "Случайное фото", tryRun: "Описать", tryNote: "Использует настройки выше, сохранённые или нет; в Immich ничего не записывается.", tryPrompt: "Отправленный промпт", tryHere: "проверить", seconds: "с", actions: "Действия", newPass: "Новый проход по библиотеке", eraseAi: "Стереть описания ИИ и начать заново", confirmNewPass: "Остановить текущий проход и начать сначала?", confirmErase: "Удалить все описания ИИ из библиотеки (ручной текст сохраняется) и описать всё заново?", erasing: "Удаление описаний ИИ", erased: "Описания ИИ удалены", notRestartable: "Новые проходы требуют режима combined.", errorsLabel: "ошибок", overwrite: "Какие файлы описывать", overwriteMissingAi: "без описания ИИ", overwriteAll: "все (перезаписать описания ИИ)", overwriteNone: "без какого-либо описания", thumbnailSize: "Изображение Immich", maxImageSize: "Размер для модели (px)", timeout: "Тайм-аут (с)", retries: "Попытки (0 = без ограничения)", retryDelay: "Пауза между попытками (с)", enrich: "Добавлять в промпт дату, место, людей и камеру", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
+        nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
+        open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
+        units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
+};
+const lang = (navigator.language || "en").slice(0, 2);
+const T = STRINGS[lang] || STRINGS.en;
+const fmt = new Intl.NumberFormat(lang);
+const pctFmt = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = T[el.dataset.i18n]; });
+document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = T[el.dataset.i18nPlaceholder]; });
+
+const $ = id => document.getElementById(id);
+function duration(seconds) {
+  seconds = Math.max(0, Math.round(seconds));
+  const d = Math.floor(seconds / 86400), h = Math.floor(seconds % 86400 / 3600),
+        m = Math.floor(seconds % 3600 / 60), s = seconds % 60;
+  const [ud, uh, um, us] = T.units;
+  if (d) return `${d} ${ud} ${h} ${uh}`;
+  if (h) return `${h} ${uh} ${m} ${um}`;
+  if (m) return `${m} ${um}`;
+  return `${s} ${us}`;
+}
+function el(tag, attrs = {}, text) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function thumb(item) {
+  if (!item.has_thumbnail) return el("div", { class: "thumb" });
+  return el("img", { class: "thumb", loading: "lazy", alt: "", src: `thumbnail/${item.asset_id}` });
+}
+function link(data, assetId) {
+  if (!data.immich_url) return el("span", { class: "muted" }, assetId);
+  return el("a", { href: `${data.immich_url}/photos/${assetId}`, target: "_blank", rel: "noopener" }, T.open);
+}
+
+function renderActions(data) {
+  const view = data.actions, erase = view.erase;
+  $("act-new-pass").disabled = !view.restartable || view.erasing;
+  $("act-erase").disabled = view.erasing;
+  let text = view.restartable ? "" : T.notRestartable;
+  if (view.erasing || erase.finished_at) {
+    const counts = erase.total == null ? "…" : `${fmt.format(erase.done)} / ${fmt.format(erase.total)}`;
+    const errors = erase.failed ? ` · ${fmt.format(erase.failed)} ${T.errorsLabel}` : "";
+    text = `${view.erasing ? T.erasing : T.erased} : ${counts}${errors}` + (erase.error ? ` · ${erase.error}` : "");
+  }
+  $("act-state").textContent = text;
+}
+async function runAction(path, question) {
+  if (!confirm(question)) return;
+  const message = $("act-message");
+  message.className = "";
+  message.textContent = "…";
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  if (!response.ok) {
+    message.className = "err";
+    message.textContent = await response.text();
+    return;
+  }
+  message.textContent = "";
+  render(await response.json());
+}
+$("act-new-pass").addEventListener("click", () => runAction("api/actions/new-pass", T.confirmNewPass));
+$("act-erase").addEventListener("click", () => runAction("api/actions/erase-ai", T.confirmErase));
+
+let paused = false;
+function render(data) {
+  renderActions(data);
+  const b = data.batch, m = data.monitor;
+  paused = data.paused;
+  const state = $("state"), toggle = $("toggle");
+  state.className = `badge ${paused ? "paused" : "running"}`;
+  state.textContent = paused
+    ? T.statePaused + (data.running.length ? ` · ${T.finishing}` : "")
+    : T.stateRunning;
+  toggle.hidden = false;
+  toggle.disabled = false;
+  toggle.className = paused ? "" : "secondary";
+  toggle.textContent = paused ? T.resume : T.pause;
+  if (b.total != null) {
+    const pct = b.total ? Math.min(100, 100 * b.done / b.total) : 100;
+    $("progress-text").textContent = `${fmt.format(b.done)} ${T.of} ${fmt.format(b.total)} · ${pctFmt.format(pct)} %`;
+    document.title = `${pctFmt.format(pct)} % · immich-analyze`;
+    $("progress-bar").style.width = `${pct}%`;
+    $("progress-detail").textContent = b.remaining ? `${fmt.format(b.remaining)} ${T.left}` : T.done;
+  } else {
+    $("progress-text").textContent = b.listing ? T.listing : T.noBatch;
+    $("progress-bar").style.width = "0";
+    $("progress-detail").textContent = "";
+  }
+  const monitorTotal = m.described + m.skipped + m.blocked + m.failed;
+  if (monitorTotal) $("progress-detail").textContent += ` · ${fmt.format(m.described)} ${T.monitor}`;
+  $("rate").textContent = fmt.format(data.rate_per_hour);
+  const measuring = data.batch.remaining > 0 && data.running.length > 0;
+  $("eta").textContent = data.eta_seconds == null ? (measuring ? T.measuring : "–")
+    : new Date((data.now + data.eta_seconds) * 1000).toLocaleString(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+      + ` (${duration(data.eta_seconds)})`;
+  for (const key of ["described", "skipped", "blocked", "failed"]) $(key).textContent = fmt.format(b[key] + m[key]);
+  $("uptime").textContent = duration(data.now - data.started_at);
+
+  const running = $("running");
+  running.replaceChildren();
+  if (!data.running.length) running.append(el("p", { class: "empty" }, T.nothingRunning));
+  for (const item of data.running) {
+    const card = el("div", { class: "card" });
+    card.append(thumb(item), el("div", { class: "muted" }, `${T.since} ${duration(data.now - item.started_at)}`), link(data, item.asset_id));
+    running.append(card);
+  }
+
+  const recent = $("recent");
+  recent.replaceChildren();
+  if (!data.recent.length) recent.append(el("p", { class: "empty" }, T.nothingRecent));
+  for (const item of data.recent) {
+    const row = el("div", { class: "item" });
+    const kind = item.outcome.kind;
+    const info = el("div");
+    const head = el("div");
+    head.append(el("span", { class: `badge ${kind}` }, T.outcome[kind] || kind),
+      el("span", { class: "muted" }, ` ${new Date(item.finished_at * 1000).toLocaleTimeString(lang)} · ${T.took} ${duration(item.finished_at - item.started_at)} · `),
+      link(data, item.asset_id));
+    const again = el("a", { class: "try-link" }, `· ${T.tryHere}`);
+    again.addEventListener("click", () => tryAsset(item.asset_id));
+    head.append(again);
+    info.append(head, el("p", { class: "desc" }, item.outcome.detail || ""));
+    row.append(thumb(item), info);
+    recent.append(row);
+  }
+  $("updated").textContent = `${T.updated} ${new Date(data.now * 1000).toLocaleTimeString(lang)}`;
+}
+
+$("toggle").addEventListener("click", async () => {
+  const toggle = $("toggle");
+  toggle.disabled = true;
+  try {
+    const response = await fetch(paused ? "api/resume" : "api/pause", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    render(await response.json());
+  } catch {
+    toggle.disabled = false;
+  }
+});
+
+let settingsLoaded = false;
+function showSettings(view, models) {
+  if (!view) { $("settings-panel").hidden = true; return; }
+  const cur = view.current;
+  $("set-prompt").value = cur.prompt;
+  $("set-parallel").max = view.max_parallel;
+  $("set-parallel").value = cur.parallel;
+  const model = $("set-model");
+  const names = Array.from(new Set([...(models || []), cur.model_name, view.defaults.model_name])).sort();
+  model.replaceChildren(...names.map(name => el("option", { value: name }, name)));
+  model.value = cur.model_name;
+  const reasoning = $("set-reasoning");
+  reasoning.replaceChildren(el("option", { value: "" }, T.hostDefault),
+    ...view.reasoning_efforts.map(effort => el("option", { value: effort }, effort)));
+  reasoning.value = cur.reasoning_effort || "";
+  $("set-overwrite").value = cur.overwrite_policy;
+  $("set-thumbnail").value = cur.thumbnail_size;
+  $("set-max-image").value = cur.max_image_size;
+  $("set-timeout").value = cur.timeout;
+  $("set-retries").value = cur.max_retries;
+  $("set-retry-delay").value = cur.retry_delay;
+  $("set-enrich").checked = cur.enrich_prompt;
+  $("set-source").textContent = view.persistent ? (view.saved ? T.sourceSaved : T.sourceDefaults) : T.notPersistent;
+}
+async function loadSettings() {
+  const [view, models] = await Promise.all([
+    fetch("api/settings", { cache: "no-store" }).then(response => response.json()),
+    fetch("api/models", { cache: "no-store" }).then(response => response.json()).catch(() => []),
+  ]);
+  showSettings(view, models);
+  settingsLoaded = true;
+}
+async function sendSettings(path, body) {
+  const message = $("set-message");
+  message.className = "";
+  message.textContent = "…";
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  if (!response.ok) {
+    message.className = "err";
+    message.textContent = await response.text();
+    return;
+  }
+  await loadSettings();
+  message.className = "ok";
+  message.textContent = T.saved;
+}
+$("settings-panel").addEventListener("toggle", () => { if ($("settings-panel").open && !settingsLoaded) loadSettings(); });
+function formSettings() {
+  return {
+    prompt: $("set-prompt").value,
+    model_name: $("set-model").value,
+    parallel: Number($("set-parallel").value),
+    reasoning_effort: $("set-reasoning").value || null,
+    overwrite_policy: $("set-overwrite").value,
+    thumbnail_size: $("set-thumbnail").value,
+    max_image_size: Number($("set-max-image").value),
+    timeout: Number($("set-timeout").value),
+    max_retries: Number($("set-retries").value),
+    retry_delay: Number($("set-retry-delay").value),
+    enrich_prompt: $("set-enrich").checked,
+  };
+}
+$("settings-form").addEventListener("submit", event => {
+  event.preventDefault();
+  sendSettings("api/settings", JSON.stringify(formSettings()));
+});
+async function tryPrompt() {
+  const message = $("set-message"), run = $("try-run");
+  message.className = "";
+  message.textContent = "…";
+  run.disabled = true;
+  try {
+    const response = await fetch("api/try", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ asset: $("try-asset").value, settings: formSettings() }) });
+    if (!response.ok) {
+      message.className = "err";
+      message.textContent = await response.text();
+      return;
+    }
+    const result = await response.json();
+    message.textContent = "";
+    $("try-thumb").src = result.thumbnail;
+    $("try-meta").textContent = `${result.seconds.toFixed(1)} ${T.seconds} · ${result.asset_id}`;
+    $("try-description").textContent = result.description;
+    $("try-prompt").textContent = result.prompt;
+    $("try-result").hidden = false;
+  } finally {
+    run.disabled = false;
+  }
+}
+$("try-run").addEventListener("click", tryPrompt);
+$("try-random").addEventListener("click", async () => {
+  const response = await fetch("api/random-asset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  if (response.ok) { $("try-asset").value = await response.json(); tryPrompt(); }
+});
+function tryAsset(assetId) {
+  const panel = $("settings-panel");
+  panel.open = true;
+  $("try-asset").value = assetId;
+  $("try-asset").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+$("set-reset").addEventListener("click", () => { if (confirm(T.confirmReset)) sendSettings("api/settings/reset", "{}"); });
+
+let historyPage = 1;
+async function loadHistory(page) {
+  const query = $("history-query").value.trim();
+  const list = $("history-list");
+  list.replaceChildren(el("p", { class: "empty" }, "…"));
+  const response = await fetch(`api/history?page=${page}&q=${encodeURIComponent(query)}`, { cache: "no-store" });
+  if (!response.ok) { list.replaceChildren(el("p", { class: "err" }, await response.text())); return; }
+  const data = await response.json();
+  historyPage = data.page;
+  list.replaceChildren();
+  if (!data.items.length) list.append(el("p", { class: "empty" }, T.noHistory));
+  for (const item of data.items) {
+    const row = el("div", { class: "item" });
+    const info = el("div"), head = el("div", { class: "muted" });
+    const when = item.date ? new Date(item.date).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" }) : "";
+    head.append(`${when} · ${item.file_name || ""} · `, link(lastData || {}, item.asset_id));
+    const again = el("a", { class: "try-link" }, `· ${T.tryHere}`);
+    again.addEventListener("click", () => tryAsset(item.asset_id));
+    head.append(again);
+    info.append(head, el("p", { class: "desc" }, item.description));
+    row.append(thumb({ has_thumbnail: true, asset_id: item.asset_id }), info);
+    list.append(row);
+  }
+  $("history-page").textContent = `${T.pageLabel} ${data.page}`;
+  $("history-prev").disabled = data.page <= 1;
+  $("history-next").disabled = !data.has_more;
+}
+$("history-panel").addEventListener("toggle", () => { if ($("history-panel").open) loadHistory(1); });
+$("history-form").addEventListener("submit", event => { event.preventDefault(); loadHistory(1); });
+$("history-prev").addEventListener("click", () => loadHistory(historyPage - 1));
+$("history-next").addEventListener("click", () => loadHistory(historyPage + 1));
+
+async function loadLog() {
+  const response = await fetch("api/log", { cache: "no-store" });
+  if (!response.ok) return;
+  const log = $("log"), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  log.textContent = (await response.json()).join("\n");
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+$("log-panel").addEventListener("toggle", () => { if ($("log-panel").open) loadLog(); });
+
+let lastData = null;
+async function refresh() {
+  try {
+    const response = await fetch("api/status", { cache: "no-store" });
+    lastData = await response.json();
+    render(lastData);
+    if ($("log-panel").open) loadLog();
+  } catch {
+    $("updated").textContent = T.offline;
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

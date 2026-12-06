@@ -27,6 +27,10 @@ pub struct AssetResponse {
     pub exif_info: Option<ExifInfo>,
     #[serde(default)]
     pub thumbhash: Option<String>,
+    #[serde(default)]
+    pub original_file_name: Option<String>,
+    #[serde(default)]
+    pub file_created_at: Option<String>,
 }
 
 /// Person info from Immich API (subset of `PersonWithFacesResponseDto`).
@@ -339,91 +343,25 @@ impl ApiProvider {
         &self,
         since: Option<String>,
     ) -> Result<Vec<AssetRef>, AnalysisError> {
+        let mut filters = serde_json::Map::new();
+        if let Some(since_val) = since {
+            filters.insert(
+                "createdAfter".to_owned(),
+                serde_json::Value::String(since_val),
+            );
+        }
         let mut all_assets = Vec::new();
         let mut skipped = 0_usize;
-
-        let search_url = self.base_url.join("/api/search/metadata").map_err(|err| {
-            AnalysisError::InvalidConfig {
-                error: format_error_chain(&err),
+        for item in self.search_items(&filters).await? {
+            if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
+                skipped = skipped.saturating_add(1);
+                debug!("Skipping asset {} without a generated thumbnail", item.id);
+                continue;
             }
-        })?;
-
-        for client in &self.clients {
-            let mut page: usize = 1;
-            loop {
-                let mut body = serde_json::json!({
-                    "page": page,
-                    "size": Self::PAGE_SIZE,
-                    "withExif": true,
-                });
-                if let Some(since_val) = &since
-                    && let Some(obj) = body.as_object_mut()
-                {
-                    obj.insert(
-                        "createdAfter".to_owned(),
-                        serde_json::Value::String(since_val.clone()),
-                    );
-                }
-
-                let response = client
-                    .post(search_url.clone())
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|err| AnalysisError::HttpClientError {
-                        asset_id: None,
-                        error: format_error_chain(&err),
-                    })?;
-
-                if !response.status().is_success() {
-                    let status = response.status();
-                    let body = match response.text().await {
-                        Ok(text) => text,
-                        Err(err) => {
-                            warn!("Failed to read error response body: {err}");
-                            String::new()
-                        }
-                    };
-                    return Err(AnalysisError::HttpError {
-                        status,
-                        subject: Subject::AssetsList,
-                        response: body,
-                    });
-                }
-
-                let search_result: AssetSearchResponse =
-                    response
-                        .json()
-                        .await
-                        .map_err(|err| AnalysisError::JsonParsing {
-                            subject: Subject::AssetsList,
-                            error: format_error_chain(&err),
-                        })?;
-
-                if search_result.assets.items.is_empty() {
-                    break;
-                }
-
-                for item in search_result.assets.items {
-                    if item.thumbhash.is_none_or(|hash| hash.is_empty()) {
-                        skipped = skipped.saturating_add(1);
-                        debug!("Skipping asset {} without a generated thumbnail", item.id);
-                        continue;
-                    }
-
-                    let asset_id =
-                        Uuid::parse_str(&item.id).map_err(|_| AnalysisError::InvalidUuid {
-                            asset_id: item.id.clone(),
-                        })?;
-
-                    all_assets.push(AssetRef { id: asset_id });
-                }
-
-                if search_result.assets.next_page.is_none() {
-                    break;
-                }
-                page = page.saturating_add(1);
-            }
+            let asset_id = Uuid::parse_str(&item.id).map_err(|_| AnalysisError::InvalidUuid {
+                asset_id: item.id.clone(),
+            })?;
+            all_assets.push(AssetRef { id: asset_id });
         }
 
         if skipped > 0 {
@@ -431,6 +369,205 @@ impl ApiProvider {
         }
 
         Ok(all_assets)
+    }
+
+    /// Finds the assets whose description contains `text` (as Immich's description search
+    /// matches it), with their current description. Searches every API key's library.
+    ///
+    /// Calls `POST /api/search/metadata` (requires `asset.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the search URL cannot be built,
+    /// [`AnalysisError::HttpClientError`] or [`AnalysisError::HttpError`] when a request fails,
+    /// and [`AnalysisError::JsonParsing`] when a response cannot be read.
+    pub async fn find_by_description(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(Uuid, String)>, AnalysisError> {
+        let mut filters = serde_json::Map::new();
+        filters.insert(
+            "description".to_owned(),
+            serde_json::Value::String(text.to_owned()),
+        );
+        Ok(self
+            .search_items(&filters)
+            .await?
+            .into_iter()
+            .filter_map(|item| {
+                let description = item.exif_info?.description?;
+                Some((Uuid::parse_str(&item.id).ok()?, description))
+            })
+            .collect())
+    }
+
+    /// Picks a random asset that has a thumbnail, from the first library that has one.
+    ///
+    /// Calls `POST /api/search/random` (requires `asset.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the URL cannot be built,
+    /// [`AnalysisError::HttpError`] or [`AnalysisError::HttpClientError`] when no library
+    /// answers, and [`AnalysisError::JsonParsing`] when an answer cannot be read.
+    pub async fn random_asset(&self) -> Result<Option<Uuid>, AnalysisError> {
+        let url = self.base_url.join("/api/search/random").map_err(|err| {
+            AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            }
+        })?;
+        let mut last_error = None;
+        for client in &self.clients {
+            let response = client
+                .post(url.clone())
+                .json(&serde_json::json!({ "size": 5_i32, "type": "IMAGE" }))
+                .send()
+                .await;
+            match response {
+                Ok(resp) if resp.status().is_success() => {
+                    let items: Vec<AssetResponse> =
+                        resp.json()
+                            .await
+                            .map_err(|err| AnalysisError::JsonParsing {
+                                subject: Subject::AssetsList,
+                                error: format_error_chain(&err),
+                            })?;
+                    if let Some(id) = items
+                        .into_iter()
+                        .filter(|item| item.thumbhash.as_ref().is_some_and(|hash| !hash.is_empty()))
+                        .find_map(|item| Uuid::parse_str(&item.id).ok())
+                    {
+                        return Ok(Some(id));
+                    }
+                }
+                Ok(resp) => {
+                    last_error = Some(AnalysisError::HttpError {
+                        status: resp.status(),
+                        subject: Subject::AssetsList,
+                        response: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                Err(err) => {
+                    last_error = Some(AnalysisError::HttpClientError {
+                        asset_id: None,
+                        error: format_error_chain(&err),
+                    });
+                }
+            }
+        }
+        last_error.map_or(Ok(None), Err)
+    }
+
+    /// One page of the assets whose description contains `text`, across every API key's
+    /// library (each library contributes its page `page`). Returns the assets and whether a
+    /// next page exists.
+    ///
+    /// Calls `POST /api/search/metadata` (requires `asset.read` permission).
+    ///
+    /// # Errors
+    /// Same as [`ApiProvider::find_by_description`].
+    pub async fn description_page(
+        &self,
+        text: &str,
+        page: usize,
+        size: usize,
+    ) -> Result<(Vec<AssetResponse>, bool), AnalysisError> {
+        let mut filters = serde_json::Map::new();
+        filters.insert(
+            "description".to_owned(),
+            serde_json::Value::String(text.to_owned()),
+        );
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for client in &self.clients {
+            let result = self.search_page(client, &filters, page, size).await?;
+            has_more = has_more || result.next_page.is_some();
+            items.extend(result.items);
+        }
+        Ok((items, has_more))
+    }
+
+    /// Runs `POST /api/search/metadata` with `filters` for every API key, following pages.
+    async fn search_items(
+        &self,
+        filters: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<AssetResponse>, AnalysisError> {
+        let mut items = Vec::new();
+        for client in &self.clients {
+            let mut page: usize = 1;
+            loop {
+                let result = self
+                    .search_page(client, filters, page, Self::PAGE_SIZE)
+                    .await?;
+                if result.items.is_empty() {
+                    break;
+                }
+                let last_page = result.next_page.is_none();
+                items.extend(result.items);
+                if last_page {
+                    break;
+                }
+                page = page.saturating_add(1);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Runs one `POST /api/search/metadata` request.
+    async fn search_page(
+        &self,
+        client: &Client,
+        filters: &serde_json::Map<String, serde_json::Value>,
+        page: usize,
+        size: usize,
+    ) -> Result<AssetSearchResult, AnalysisError> {
+        let search_url = self.base_url.join("/api/search/metadata").map_err(|err| {
+            AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            }
+        })?;
+        let mut body = serde_json::json!({
+            "page": page,
+            "size": size,
+            "withExif": true,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            obj.extend(filters.clone());
+        }
+
+        let response = client
+            .post(search_url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| AnalysisError::HttpClientError {
+                asset_id: None,
+                error: format_error_chain(&err),
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = match response.text().await {
+                Ok(text) => text,
+                Err(err) => {
+                    warn!("Failed to read error response body: {err}");
+                    String::new()
+                }
+            };
+            return Err(AnalysisError::HttpError {
+                status,
+                subject: Subject::AssetsList,
+                response: body,
+            });
+        }
+
+        let search_result: AssetSearchResponse =
+            response
+                .json()
+                .await
+                .map_err(|err| AnalysisError::JsonParsing {
+                    subject: Subject::AssetsList,
+                    error: format_error_chain(&err),
+                })?;
+        Ok(search_result.assets)
     }
 
     /// Gets the raw thumbnail bytes for an asset.

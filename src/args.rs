@@ -9,7 +9,10 @@ pub enum Interface {
     OpenRouter,
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum ThumbnailSize {
     /// Preview rendition (higher resolution, slower analysis)
     #[default]
@@ -30,7 +33,10 @@ impl std::fmt::Display for ThumbnailSize {
     }
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum OverwritePolicy {
     /// Skip any asset that already has a description
     #[default]
@@ -160,6 +166,25 @@ pub struct Args {
     /// Port for health check HTTP server (0 to disable)
     #[arg(long, default_value_t = 3000)]
     pub health_port: u16,
+    /// Reasoning effort sent with each request (llama.cpp and `OpenRouter`; unset = host default)
+    #[arg(long, value_parser = ["none", "minimal", "low", "medium", "high"])]
+    pub reasoning_effort: Option<String>,
+    /// JSON file where settings changed on the status page are saved; when it exists, it
+    /// takes precedence over the prompt, model, max concurrency and reasoning effort given here
+    #[arg(long)]
+    pub settings_file: Option<std::path::PathBuf>,
+    /// Port for the status web page (0 to disable)
+    #[arg(long, default_value_t = 0)]
+    pub status_port: u16,
+    /// User name for the status page when a password is set
+    #[arg(long, default_value = "admin")]
+    pub status_user: String,
+    /// Password protecting the status page (HTTP Basic authentication); unset = no password
+    #[arg(long, env = "IMMICH_ANALYZE_STATUS_PASSWORD", hide_env_values = true)]
+    pub status_password: Option<String>,
+    /// Address the status web page listens on (use 0.0.0.0 to reach it from outside a container)
+    #[arg(long, default_value = "127.0.0.1")]
+    pub status_bind: String,
 }
 
 impl Args {
