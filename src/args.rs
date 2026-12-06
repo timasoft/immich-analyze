@@ -9,7 +9,10 @@ pub enum Interface {
     OpenRouter,
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum ThumbnailSize {
     /// Preview rendition (higher resolution, slower analysis)
     #[default]
@@ -30,7 +33,10 @@ impl std::fmt::Display for ThumbnailSize {
     }
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum OverwritePolicy {
     /// Skip any asset that already has a description
     #[default]

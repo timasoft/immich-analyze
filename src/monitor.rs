@@ -309,7 +309,13 @@ async fn handle_api_poll(
 
                         let thumbnail_data = match bg_ctx_clone
                             .immich_api_provider
-                            .get_thumbnail_bytes(&asset_id, config_clone.thumbnail_size)
+                            .get_thumbnail_bytes(
+                                &asset_id,
+                                settings::get(
+                                    |tunables| tunables.thumbnail_size,
+                                    config_clone.thumbnail_size,
+                                ),
+                            )
                             .await
                         {
                             Ok(data) => data,
@@ -334,8 +340,14 @@ async fn handle_api_poll(
                             &bg_ctx_clone.immich_api_provider,
                             &prompt,
                             &bg_ctx_clone.host_manager,
-                            config_clone.overwrite_policy,
-                            config_clone.enrich_prompt,
+                            settings::get(
+                                |tunables| tunables.overwrite_policy,
+                                config_clone.overwrite_policy,
+                            ),
+                            settings::get(
+                                |tunables| tunables.enrich_prompt,
+                                config_clone.enrich_prompt,
+                            ),
                             config_clone.preserve_human,
                             config_clone.disable_ai_wrapper,
                         );

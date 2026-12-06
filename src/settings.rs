@@ -1,10 +1,14 @@
-//! Settings that can be changed while running, from the status page: the prompt, the model,
-//! how many assets are processed in parallel and the reasoning effort sent to the model.
+//! Settings that can be changed while running, from the status page.
+//!
+//! They cover the prompt, the model, how many assets are processed in parallel, the reasoning
+//! effort sent to the model, and how assets are processed (prompt enrichment, overwrite policy,
+//! image sizes, timeout, retries).
 //!
 //! The command line and environment give the defaults ([`init`]). Changes made on the status
 //! page ([`update`]) apply to the next assets and are saved to an optional JSON file, which
 //! takes precedence over the defaults at the next start until it is reset ([`reset`]).
 
+use crate::args::{OverwritePolicy, ThumbnailSize};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -32,6 +36,20 @@ pub struct Tunables {
     /// the host's default.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Add the asset's metadata (date, place, people, camera…) to the prompt.
+    pub enrich_prompt: bool,
+    /// Which assets to (re)describe.
+    pub overwrite_policy: OverwritePolicy,
+    /// Immich rendition downloaded for the analysis.
+    pub thumbnail_size: ThumbnailSize,
+    /// Longest edge of the image sent to the model, in pixels.
+    pub max_image_size: u32,
+    /// Timeout of one request to the model, in seconds.
+    pub timeout: u64,
+    /// Attempts per asset when every host fails (0 = no limit).
+    pub max_retries: u32,
+    /// Delay between attempts, in seconds.
+    pub retry_delay: u64,
 }
 
 impl Tunables {
@@ -56,6 +74,18 @@ impl Tunables {
                 "The number of assets in parallel must be between 1 and {MAX_PARALLEL}"
             ));
         }
+        if !(128..=8192).contains(&self.max_image_size) {
+            return Err("The image size must be between 128 and 8192 pixels".to_owned());
+        }
+        if !(10..=3600).contains(&self.timeout) {
+            return Err("The timeout must be between 10 and 3600 seconds".to_owned());
+        }
+        if self.max_retries > 20 {
+            return Err("The number of attempts must be between 0 (no limit) and 20".to_owned());
+        }
+        if self.retry_delay > 600 {
+            return Err("The delay between attempts must be at most 600 seconds".to_owned());
+        }
         if let Some(effort) = &self.reasoning_effort
             && !REASONING_EFFORTS.contains(&effort.as_str())
         {
@@ -79,7 +109,9 @@ static STORE: OnceLock<RwLock<Store>> = OnceLock::new();
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
 static SLOT_FREED: Notify = Notify::const_new();
 
-fn load(path: &Path) -> Option<Tunables> {
+/// Reads a saved settings file. Fields missing from it (saved by an older version) keep their
+/// default value.
+fn load(path: &Path, defaults: &Tunables) -> Option<Tunables> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
@@ -88,7 +120,14 @@ fn load(path: &Path) -> Option<Tunables> {
             return None;
         }
     };
-    match serde_json::from_str::<Tunables>(&text) {
+    let merged = serde_json::from_str::<serde_json::Value>(&text).and_then(|saved| {
+        let mut merged = serde_json::to_value(defaults)?;
+        if let (Some(target), serde_json::Value::Object(fields)) = (merged.as_object_mut(), saved) {
+            target.extend(fields);
+        }
+        serde_json::from_value::<Tunables>(merged)
+    });
+    match merged {
         Ok(saved) => match saved.validate() {
             Ok(()) => {
                 info!(
@@ -126,7 +165,7 @@ fn save(path: &Path, tunables: &Tunables) -> Result<(), String> {
 /// Sets the defaults (from the command line or environment) and loads the settings saved in
 /// `file`, if any. Returns the settings in effect.
 pub fn init(defaults: Tunables, file: Option<PathBuf>) -> Tunables {
-    let saved = file.as_deref().and_then(load);
+    let saved = file.as_deref().and_then(|path| load(path, &defaults));
     let store = Store {
         saved: saved.is_some(),
         current: saved.unwrap_or_else(|| defaults.clone()),
@@ -162,6 +201,11 @@ pub fn model_or(fallback: &str) -> String {
 #[must_use]
 pub fn reasoning_effort() -> Option<String> {
     read(|store| store.current.reasoning_effort.clone()).flatten()
+}
+
+/// A setting in effect, or `fallback` if settings were never initialized.
+pub fn get<T>(pick: impl FnOnce(&Tunables) -> T, fallback: T) -> T {
+    read(|store| pick(&store.current)).unwrap_or(fallback)
 }
 
 fn parallel() -> usize {
@@ -285,6 +329,7 @@ pub async fn acquire_slot() -> Slot {
 #[cfg(test)]
 mod tests {
     use super::{MAX_PARALLEL, Tunables};
+    use crate::args::{OverwritePolicy, ThumbnailSize};
 
     fn valid() -> Tunables {
         Tunables {
@@ -292,6 +337,13 @@ mod tests {
             model_name: "model".to_owned(),
             parallel: 4,
             reasoning_effort: Some("minimal".to_owned()),
+            enrich_prompt: true,
+            overwrite_policy: OverwritePolicy::MissingAi,
+            thumbnail_size: ThumbnailSize::Preview,
+            max_image_size: 1024,
+            timeout: 600,
+            max_retries: 0,
+            retry_delay: 5,
         }
     }
 
@@ -317,5 +369,13 @@ mod tests {
         let mut effort = valid();
         effort.reasoning_effort = Some("extreme".to_owned());
         assert!(effort.validate().is_err());
+
+        let mut tiny = valid();
+        tiny.max_image_size = 16;
+        assert!(tiny.validate().is_err());
+
+        let mut short = valid();
+        short.timeout = 1;
+        assert!(short.validate().is_err());
     }
 }

@@ -97,7 +97,6 @@ pub async fn process_assets_concurrently(
     stream::iter(assets.into_iter().map(|asset| {
         let progress_clone = Arc::clone(&progress);
         let lang = locale.to_owned();
-        let overwrite_policy = args.effective_overwrite_policy();
         let asset_id = asset.id;
         let host_manager_clone = Arc::clone(&host_manager);
 
@@ -106,11 +105,19 @@ pub async fn process_assets_concurrently(
             // The status page can change these while running: read them per asset.
             let _slot = settings::acquire_slot().await;
             let prompt = settings::prompt_or(&args.prompt);
+            let overwrite_policy = settings::get(
+                |tunables| tunables.overwrite_policy,
+                args.effective_overwrite_policy(),
+            );
+            let thumbnail_size =
+                settings::get(|tunables| tunables.thumbnail_size, args.thumbnail_size);
+            let enrich_prompt =
+                settings::get(|tunables| tunables.enrich_prompt, args.enrich_prompt);
             rust_i18n::set_locale(&lang);
             mark_activity();
             let thumbnail_data = match immich_api_provider
                 .clone()
-                .get_thumbnail_bytes(&asset_id, args.thumbnail_size)
+                .get_thumbnail_bytes(&asset_id, thumbnail_size)
                 .await
             {
                 Ok(thumbnail_data) => thumbnail_data,
@@ -143,7 +150,7 @@ pub async fn process_assets_concurrently(
                 &prompt,
                 &host_manager_clone,
                 overwrite_policy,
-                args.enrich_prompt,
+                enrich_prompt,
                 args.preserve_human,
                 args.disable_ai_wrapper,
             );

@@ -101,6 +101,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             model_name: args.model_name.clone(),
             parallel: args.max_concurrent.clamp(1, settings::MAX_PARALLEL),
             reasoning_effort: args.reasoning_effort.clone(),
+            enrich_prompt: args.enrich_prompt,
+            overwrite_policy: args.effective_overwrite_policy(),
+            thumbnail_size: args.thumbnail_size,
+            max_image_size: args.max_image_size,
+            timeout: args.timeout,
+            max_retries: args.max_retries,
+            retry_delay: args.retry_delay_seconds,
         },
         args.settings_file.clone(),
     );

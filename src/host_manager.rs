@@ -424,9 +424,18 @@ impl HostManager {
         );
         // The status page can change the model and reasoning effort while running.
         let model_name = settings::model_or(&self.model_name);
-        debug!("Model: {model_name}, Timeout: {}s", self.timeout);
+        let timeout = settings::get(|tunables| tunables.timeout, self.timeout);
+        let max_retries = settings::get(
+            |tunables| NonZeroU32::new(tunables.max_retries),
+            self.max_retries,
+        );
+        let retry_delay = settings::get(
+            |tunables| Duration::from_secs(tunables.retry_delay),
+            self.retry_delay,
+        );
+        debug!("Model: {model_name}, Timeout: {timeout}s");
 
-        let max_image_size = self.max_image_size;
+        let max_image_size = settings::get(|tunables| tunables.max_image_size, self.max_image_size);
         let base64_image = tokio::task::spawn_blocking(move || {
             image_bytes_to_png_base64(image_data, asset_id, max_image_size)
         })
@@ -450,12 +459,11 @@ impl HostManager {
         loop {
             attempt = attempt.saturating_add(1);
 
-            if self.max_retries.is_some() || attempt > 1 {
+            if max_retries.is_some() || attempt > 1 {
                 info!(
                     "Retry attempt {}/{} for image {}",
                     attempt,
-                    self.max_retries
-                        .map_or_else(|| "∞".to_owned(), |max| max.to_string()),
+                    max_retries.map_or_else(|| "∞".to_owned(), |max| max.to_string()),
                     asset_id
                 );
             }
@@ -476,7 +484,11 @@ impl HostManager {
                 let url = format!("{}{}", host.trim_end_matches('/'), endpoint);
                 info!("Making {:?} request to: {}", self.interface, url);
 
-                let mut request = self.client.post(&url).json(&request_body);
+                let mut request = self
+                    .client
+                    .post(&url)
+                    .timeout(Duration::from_secs(timeout))
+                    .json(&request_body);
 
                 if self.interface.supports_bearer_auth() {
                     if let Some(api_key) = &self.api_key {
@@ -494,13 +506,10 @@ impl HostManager {
                     }
                 }
 
-                match tokio::time::timeout(
-                    Duration::from_secs(self.timeout.saturating_add(1)),
-                    async {
-                        debug!("Sending {:?} request...", self.interface);
-                        request.send().await
-                    },
-                )
+                match tokio::time::timeout(Duration::from_secs(timeout.saturating_add(1)), async {
+                    debug!("Sending {:?} request...", self.interface);
+                    request.send().await
+                })
                 .await
                 {
                     Ok(Ok(response)) => {
@@ -643,13 +652,13 @@ impl HostManager {
                 return Err(last_err.clone());
             }
 
-            if self.max_retries.is_none_or(|max| attempt < max.get()) {
+            if max_retries.is_none_or(|max| attempt < max.get()) {
                 info!(
                     "All hosts failed for {}, waiting {}s before retry",
                     asset_id,
-                    self.retry_delay.as_secs()
+                    retry_delay.as_secs()
                 );
-                tokio::time::sleep(self.retry_delay).await;
+                tokio::time::sleep(retry_delay).await;
             } else {
                 break;
             }

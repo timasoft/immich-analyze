@@ -1,6 +1,7 @@
 //! Settings changed at runtime: saved to the settings file, read back at the next start, and
 //! applied to the processing slots. One test, because settings are process-wide.
 
+use immich_analyze::args::{OverwritePolicy, ThumbnailSize};
 use immich_analyze::settings::{self, Tunables};
 use std::time::Duration;
 
@@ -10,6 +11,13 @@ fn tunables(prompt: &str, parallel: usize) -> Tunables {
         model_name: "model-a".to_owned(),
         parallel,
         reasoning_effort: None,
+        enrich_prompt: false,
+        overwrite_policy: OverwritePolicy::MissingAi,
+        thumbnail_size: ThumbnailSize::Preview,
+        max_image_size: 1024,
+        timeout: 300,
+        max_retries: 0,
+        retry_delay: 5,
     }
 }
 

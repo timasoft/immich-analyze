@@ -54,6 +54,7 @@
   .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .ok { color: var(--ok); } .err { color: var(--bad); }
+  .form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
   @media (max-width: 600px) { .item { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -92,6 +93,23 @@
         <label><span data-i18n="parallel"></span><input id="set-parallel" type="number" min="1" step="1"></label>
         <label><span data-i18n="reasoning"></span><select id="set-reasoning"></select></label>
       </div>
+      <div class="row">
+        <label><span data-i18n="overwrite"></span><select id="set-overwrite">
+          <option value="missing-ai" data-i18n="overwriteMissingAi"></option>
+          <option value="all" data-i18n="overwriteAll"></option>
+          <option value="none" data-i18n="overwriteNone"></option>
+        </select></label>
+        <label><span data-i18n="thumbnailSize"></span><select id="set-thumbnail">
+          <option value="thumbnail">thumbnail</option><option value="preview">preview</option><option value="fullsize">fullsize</option>
+        </select></label>
+        <label><span data-i18n="maxImageSize"></span><input id="set-max-image" type="number" min="128" max="8192" step="64"></label>
+      </div>
+      <div class="row">
+        <label><span data-i18n="timeout"></span><input id="set-timeout" type="number" min="10" max="3600"></label>
+        <label><span data-i18n="retries"></span><input id="set-retries" type="number" min="0" max="20"></label>
+        <label><span data-i18n="retryDelay"></span><input id="set-retry-delay" type="number" min="0" max="600"></label>
+      </div>
+      <label class="check"><input id="set-enrich" type="checkbox"> <span data-i18n="enrich"></span></label>
       <div class="muted" data-i18n="applyNote"></div>
       <div class="actions">
         <button type="submit" data-i18n="save"></button>
@@ -112,19 +130,19 @@
 const STRINGS = {
   en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
         blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
-        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", overwrite: "Assets to describe", overwriteMissingAi: "without an AI description", overwriteAll: "all (rewrite AI descriptions)", overwriteNone: "without any description", thumbnailSize: "Immich image used", maxImageSize: "Size sent to the model (px)", timeout: "Timeout (s)", retries: "Attempts (0 = no limit)", retryDelay: "Delay between attempts (s)", enrich: "Add date, place, people and camera to the prompt", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
         nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
         open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
         units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
   fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
         blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
-        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", overwrite: "Photos à décrire", overwriteMissingAi: "sans description de l\u2019IA", overwriteAll: "toutes (réécrit les descriptions de l\u2019IA)", overwriteNone: "sans aucune description", thumbnailSize: "Image Immich utilisée", maxImageSize: "Taille envoyée au modèle (px)", timeout: "Délai d\u2019attente (s)", retries: "Essais (0 = sans limite)", retryDelay: "Délai entre essais (s)", enrich: "Ajouter la date, le lieu, les personnes et l\u2019appareil au prompt", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
         nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
         open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
         units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
   ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
         blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
-        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", overwrite: "Какие файлы описывать", overwriteMissingAi: "без описания ИИ", overwriteAll: "все (перезаписать описания ИИ)", overwriteNone: "без какого-либо описания", thumbnailSize: "Изображение Immich", maxImageSize: "Размер для модели (px)", timeout: "Тайм-аут (с)", retries: "Попытки (0 = без ограничения)", retryDelay: "Пауза между попытками (с)", enrich: "Добавлять в промпт дату, место, людей и камеру", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
         nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
         open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
         units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
@@ -250,6 +268,13 @@ function showSettings(view, models) {
   reasoning.replaceChildren(el("option", { value: "" }, T.hostDefault),
     ...view.reasoning_efforts.map(effort => el("option", { value: effort }, effort)));
   reasoning.value = cur.reasoning_effort || "";
+  $("set-overwrite").value = cur.overwrite_policy;
+  $("set-thumbnail").value = cur.thumbnail_size;
+  $("set-max-image").value = cur.max_image_size;
+  $("set-timeout").value = cur.timeout;
+  $("set-retries").value = cur.max_retries;
+  $("set-retry-delay").value = cur.retry_delay;
+  $("set-enrich").checked = cur.enrich_prompt;
   $("set-source").textContent = view.persistent ? (view.saved ? T.sourceSaved : T.sourceDefaults) : T.notPersistent;
 }
 async function loadSettings() {
@@ -282,6 +307,13 @@ $("settings-form").addEventListener("submit", event => {
     model_name: $("set-model").value,
     parallel: Number($("set-parallel").value),
     reasoning_effort: $("set-reasoning").value || null,
+    overwrite_policy: $("set-overwrite").value,
+    thumbnail_size: $("set-thumbnail").value,
+    max_image_size: Number($("set-max-image").value),
+    timeout: Number($("set-timeout").value),
+    max_retries: Number($("set-retries").value),
+    retry_delay: Number($("set-retry-delay").value),
+    enrich_prompt: $("set-enrich").checked,
   }));
 });
 $("set-reset").addEventListener("click", () => { if (confirm(T.confirmReset)) sendSettings("api/settings/reset", "{}"); });
