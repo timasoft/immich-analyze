@@ -20,7 +20,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
-- Optional status web page: assets being described right now with their thumbnails, latest descriptions, counters, descriptions per hour and estimated finish time (`--status-port`)
+- Optional status web page: assets being described right now with their thumbnails, latest descriptions, counters, descriptions per hour, estimated finish time, and a pause / resume button (`--status-port`)
 - Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
@@ -344,6 +344,8 @@ immich-analyze \
 
 ### Status Page
 Set a port to follow a long run from a browser: the assets being described right now (with their thumbnails), the latest descriptions, counters, descriptions per hour over the last hour, and an estimated finish time for the pass over the existing library. The page refreshes itself every 5 seconds; `/api/status` returns the same data as JSON.
+
+A button pauses and resumes processing (`POST /api/pause`, `POST /api/resume`, with `Content-Type: application/json`). Pausing lets the assets in progress finish and starts no new one; monitor mode stops polling and catches up after resuming. The pause is not saved: processing always starts running.
 
 ```yaml
     environment:

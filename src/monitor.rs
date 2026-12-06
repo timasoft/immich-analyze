@@ -236,6 +236,11 @@ async fn handle_api_poll(
     config: &MonitorConfig,
     bg_ctx: &BackgroundCtx,
 ) {
+    // While paused, skip this poll without moving `last_poll_time`: the next poll after
+    // resuming picks up the assets added meanwhile.
+    if !*is_first_poll && status::is_paused() {
+        return;
+    }
     let assets_result = if *is_first_poll {
         bg_ctx.immich_api_provider.get_assets().await
     } else {

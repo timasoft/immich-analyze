@@ -38,6 +38,12 @@
   .described { color: var(--ok); } .blocked { color: var(--warn); } .failed { color: var(--bad); }
   a { color: var(--accent); }
   .empty { color: var(--muted); font-style: italic; }
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; padding: 5px 14px; border-radius: 8px; border: 1px solid var(--accent);
+           background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .running { color: var(--ok); } .paused { color: var(--warn); }
   @media (max-width: 600px) { .item { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -45,7 +51,11 @@
 <main>
   <header>
     <h1>immich-analyze</h1>
-    <span class="muted" id="updated"></span>
+    <div class="controls">
+      <span class="badge" id="state"></span>
+      <button id="toggle" type="button" hidden></button>
+      <span class="muted" id="updated"></span>
+    </div>
   </header>
 
   <section class="card" style="margin-top:16px">
@@ -73,19 +83,19 @@
 const STRINGS = {
   en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
         blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
-        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", measuring: "measuring…", monitor: "new assets (monitor)",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
         nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
         open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
         units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
   fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
         blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
-        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
         nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
         open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
         units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
   ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
         blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
-        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
         nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
         open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
         units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
@@ -122,8 +132,19 @@ function link(data, assetId) {
   return el("a", { href: `${data.immich_url}/photos/${assetId}`, target: "_blank", rel: "noopener" }, T.open);
 }
 
+let paused = false;
 function render(data) {
   const b = data.batch, m = data.monitor;
+  paused = data.paused;
+  const state = $("state"), toggle = $("toggle");
+  state.className = `badge ${paused ? "paused" : "running"}`;
+  state.textContent = paused
+    ? T.statePaused + (data.running.length ? ` · ${T.finishing}` : "")
+    : T.stateRunning;
+  toggle.hidden = false;
+  toggle.disabled = false;
+  toggle.className = paused ? "" : "secondary";
+  toggle.textContent = paused ? T.resume : T.pause;
   if (b.total != null) {
     const pct = b.total ? Math.min(100, 100 * b.done / b.total) : 100;
     $("progress-text").textContent = `${fmt.format(b.done)} ${T.of} ${fmt.format(b.total)} · ${pctFmt.format(pct)} %`;
@@ -171,6 +192,19 @@ function render(data) {
   }
   $("updated").textContent = `${T.updated} ${new Date(data.now * 1000).toLocaleTimeString(lang)}`;
 }
+
+$("toggle").addEventListener("click", async () => {
+  const toggle = $("toggle");
+  toggle.disabled = true;
+  try {
+    const response = await fetch(paused ? "api/resume" : "api/pause", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    render(await response.json());
+  } catch {
+    toggle.disabled = false;
+  }
+});
 
 async function refresh() {
   try {

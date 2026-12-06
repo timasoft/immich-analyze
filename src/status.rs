@@ -4,16 +4,23 @@
 //! Processing code reports to a process-wide tracker through [`asset_started`],
 //! [`asset_finished`] and [`set_batch_total`]; [`start_status_server`] serves the page, a JSON
 //! snapshot and the thumbnails it keeps in memory. The server is off unless a port is given.
+//!
+//! The page can also pause and resume processing ([`set_paused`]): processing loops call
+//! [`wait_while_paused`] before starting an asset, so assets already in progress finish
+//! normally. Processing always starts unpaused.
 
 use bytes::Bytes;
 use log::{error, info, warn};
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
+
+use crate::health::mark_activity;
 
 /// Number of finished assets (described, blocked or failed) kept for the page.
 pub const RECENT_CAPACITY: usize = 12;
@@ -173,6 +180,12 @@ impl Tracker {
         }
     }
 
+    /// Starts measuring the throughput again, so a pause does not drag the rate down.
+    fn restart_measure(&mut self, now: u64) {
+        self.processing_since = Some(now);
+        self.described_at.clear();
+    }
+
     fn prune(&mut self, now: u64) {
         let oldest = now.saturating_sub(RATE_WINDOW_SECS);
         while self.described_at.front().is_some_and(|&time| time < oldest) {
@@ -228,6 +241,7 @@ impl Tracker {
         });
         Snapshot {
             now,
+            paused: is_paused(),
             started_at: self.started_at,
             immich_url: immich_url.map(|url| url.trim_end_matches('/').to_owned()),
             batch: BatchSnapshot {
@@ -297,6 +311,7 @@ struct FinishedSnapshot {
 #[derive(Serialize)]
 struct Snapshot {
     now: u64,
+    paused: bool,
     started_at: u64,
     immich_url: Option<String>,
     batch: BatchSnapshot,
@@ -308,6 +323,36 @@ struct Snapshot {
 }
 
 static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether processing is paused from the status page.
+#[must_use]
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
+/// Pauses or resumes processing. Resuming restarts the throughput measurement.
+pub fn set_paused(paused: bool) {
+    let was_paused = PAUSED.swap(paused, Ordering::Relaxed);
+    if was_paused && !paused {
+        tracker().restart_measure(now_secs());
+    }
+    if was_paused != paused {
+        info!(
+            "Processing {} from the status page",
+            if paused { "paused" } else { "resumed" }
+        );
+    }
+}
+
+/// Waits until processing is not paused. Keeps the health check green meanwhile: a paused
+/// process is not a hung one.
+pub async fn wait_while_paused() {
+    while is_paused() {
+        mark_activity();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -382,10 +427,16 @@ pub struct Response {
     pub body: Bytes,
 }
 
-/// Routes a request line (`GET /path HTTP/1.1`) to the page, the JSON snapshot or a thumbnail.
+/// Routes a request (request line and headers) to the page, the JSON snapshot, a thumbnail,
+/// or the pause and resume actions.
+///
+/// `POST /api/pause` and `POST /api/resume` require `Content-Type: application/json`: a
+/// cross-site form cannot send it, and a cross-site script would need a CORS preflight that
+/// this server never grants.
 #[must_use]
-pub fn route(request_line: &str, immich_url: Option<&str>) -> Response {
-    let mut parts = request_line.split_whitespace();
+pub fn route(request: &str, immich_url: Option<&str>) -> Response {
+    let mut lines = request.lines();
+    let mut parts = lines.next().unwrap_or_default().split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts
         .next()
@@ -399,6 +450,35 @@ pub fn route(request_line: &str, immich_url: Option<&str>) -> Response {
         cache_control: "no-store",
         body: Bytes::from_static(b"Not found"),
     };
+    let json_status = || Response {
+        status: "200 OK",
+        content_type: "application/json",
+        cache_control: "no-store",
+        body: Bytes::from(snapshot_json(immich_url)),
+    };
+    if method == "POST" {
+        let paused = match path {
+            "/api/pause" => true,
+            "/api/resume" => false,
+            _ => return not_found,
+        };
+        let sends_json = lines.any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("content-type")
+                    && value.trim().starts_with("application/json")
+            })
+        });
+        if !sends_json {
+            return Response {
+                status: "415 Unsupported Media Type",
+                content_type: "text/plain; charset=utf-8",
+                cache_control: "no-store",
+                body: Bytes::from_static(b"Content-Type: application/json required"),
+            };
+        }
+        set_paused(paused);
+        return json_status();
+    }
     if method != "GET" {
         return Response {
             status: "405 Method Not Allowed",
@@ -414,12 +494,7 @@ pub fn route(request_line: &str, immich_url: Option<&str>) -> Response {
             cache_control: "no-store",
             body: Bytes::from_static(PAGE.as_bytes()),
         },
-        "/api/status" => Response {
-            status: "200 OK",
-            content_type: "application/json",
-            cache_control: "no-store",
-            body: Bytes::from(snapshot_json(immich_url)),
-        },
+        "/api/status" => json_status(),
         _ => path
             .strip_prefix("/thumbnail/")
             .and_then(|id| Uuid::parse_str(id).ok())
@@ -440,8 +515,7 @@ async fn serve(mut stream: TcpStream, immich_url: Option<String>) {
         return;
     };
     let request = String::from_utf8_lossy(buf.get(..read).unwrap_or_default());
-    let request_line = request.lines().next().unwrap_or_default();
-    let response = route(request_line, immich_url.as_deref());
+    let response = route(&request, immich_url.as_deref());
     let head = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\n\r\n",
         response.status,
@@ -486,7 +560,7 @@ pub async fn start_status_server(bind: String, port: u16, immich_url: Option<Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, RECENT_CAPACITY, Source, Tracker};
+    use super::{Outcome, RECENT_CAPACITY, Source, Tracker, is_paused, route};
     use bytes::Bytes;
     use uuid::Uuid;
 
@@ -580,5 +654,26 @@ mod tests {
         let later = tracker.snapshot(900, None);
         assert_eq!(later.rate_per_hour, 24);
         assert!(later.eta_seconds.is_some());
+    }
+
+    #[test]
+    fn pause_and_resume_need_a_json_request() {
+        let form = route("POST /api/pause HTTP/1.1\r\nHost: x\r\n\r\n", None);
+        assert_eq!(form.status, "415 Unsupported Media Type");
+        assert!(!is_paused());
+
+        let pause = route(
+            "POST /api/pause HTTP/1.1\r\ncontent-type: application/json\r\n\r\n{}",
+            None,
+        );
+        assert_eq!(pause.status, "200 OK");
+        assert!(is_paused());
+
+        let resume = route(
+            "POST /api/resume HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{}",
+            None,
+        );
+        assert_eq!(resume.status, "200 OK");
+        assert!(!is_paused());
     }
 }

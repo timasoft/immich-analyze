@@ -102,6 +102,7 @@ pub async fn process_assets_concurrently(
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
+            status::wait_while_paused().await;
             rust_i18n::set_locale(&lang);
             mark_activity();
             let thumbnail_data = match immich_api_provider
