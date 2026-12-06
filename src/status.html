@@ -156,24 +156,43 @@
 
   <h2 data-i18n="recent"></h2>
   <div class="card" id="recent"></div>
+
+  <details class="card" id="history-panel">
+    <summary data-i18n="history"></summary>
+    <form class="actions" id="history-form" style="margin:12px 0">
+      <input id="history-query" type="search" data-i18n-placeholder="historySearch" style="flex:1;min-width:220px">
+      <button type="submit" data-i18n="historyGo"></button>
+    </form>
+    <div id="history-list"></div>
+    <div class="actions" style="margin-top:12px">
+      <button type="button" class="secondary" id="history-prev" data-i18n="previous"></button>
+      <span class="muted" id="history-page"></span>
+      <button type="button" class="secondary" id="history-next" data-i18n="next"></button>
+    </div>
+  </details>
+
+  <details class="card" id="log-panel">
+    <summary data-i18n="log"></summary>
+    <pre id="log" style="white-space:pre-wrap;font-size:12px;max-height:480px;overflow:auto;margin:12px 0 0"></pre>
+  </details>
 </main>
 <script>
 const STRINGS = {
   en: { rate: "Descriptions per hour", eta: "Estimated finish", described: "Described", skipped: "Skipped",
         blocked: "Blocked", failed: "Failed", uptime: "Running for", running: "In progress", recent: "Latest results",
-        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", tryTitle: "Try these settings on a photo", tryPlaceholder: "Immich photo link or ID", tryRandom: "Random photo", tryRun: "Describe", tryNote: "Uses the settings above, saved or not; nothing is written to Immich.", tryPrompt: "Prompt sent", tryHere: "try", seconds: "s", actions: "Actions", newPass: "New pass over the library", eraseAi: "Erase AI descriptions and start over", confirmNewPass: "Stop the current pass and start again from the beginning of the library?", confirmErase: "Remove every AI description from the library (text written by hand is kept), then describe everything again?", erasing: "Erasing AI descriptions", erased: "AI descriptions erased", notRestartable: "New passes need combined mode.", errorsLabel: "errors", overwrite: "Assets to describe", overwriteMissingAi: "without an AI description", overwriteAll: "all (rewrite AI descriptions)", overwriteNone: "without any description", thumbnailSize: "Immich image used", maxImageSize: "Size sent to the model (px)", timeout: "Timeout (s)", retries: "Attempts (0 = no limit)", retryDelay: "Delay between attempts (s)", enrich: "Add date, place, people and camera to the prompt", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
+        of: "of", left: "left", noBatch: "No library pass in progress", listing: "Fetching the list of assets…", stateRunning: "Running", settings: "Settings", history: "All AI descriptions", historySearch: "Word to find in the descriptions", historyGo: "Search", previous: "Previous", next: "Next", pageLabel: "page", noHistory: "No description found", log: "Log", tryTitle: "Try these settings on a photo", tryPlaceholder: "Immich photo link or ID", tryRandom: "Random photo", tryRun: "Describe", tryNote: "Uses the settings above, saved or not; nothing is written to Immich.", tryPrompt: "Prompt sent", tryHere: "try", seconds: "s", actions: "Actions", newPass: "New pass over the library", eraseAi: "Erase AI descriptions and start over", confirmNewPass: "Stop the current pass and start again from the beginning of the library?", confirmErase: "Remove every AI description from the library (text written by hand is kept), then describe everything again?", erasing: "Erasing AI descriptions", erased: "AI descriptions erased", notRestartable: "New passes need combined mode.", errorsLabel: "errors", overwrite: "Assets to describe", overwriteMissingAi: "without an AI description", overwriteAll: "all (rewrite AI descriptions)", overwriteNone: "without any description", thumbnailSize: "Immich image used", maxImageSize: "Size sent to the model (px)", timeout: "Timeout (s)", retries: "Attempts (0 = no limit)", retryDelay: "Delay between attempts (s)", enrich: "Add date, place, people and camera to the prompt", prompt: "Prompt", model: "Model", parallel: "Assets in parallel", reasoning: "Reasoning effort", hostDefault: "host default", save: "Save", reset: "Back to defaults", saved: "Saved", applyNote: "Applies to the next assets; descriptions already written do not change.", sourceSaved: "Settings changed on this page, kept across restarts.", sourceDefaults: "Default settings (command line or environment).", notPersistent: "No settings file: changes are lost on restart.", confirmReset: "Go back to the default settings?", statePaused: "Paused", pause: "Pause", resume: "Resume", finishing: "assets in progress are finishing", measuring: "measuring…", monitor: "new assets (monitor)",
         nothingRunning: "Nothing in progress", nothingRecent: "No result yet", since: "for", took: "took",
         open: "Open in Immich", updated: "Updated", offline: "Not reachable", done: "Library pass finished",
         units: ["d", "h", "min", "s"], outcome: { described: "described", blocked: "blocked", failed: "failed" } },
   fr: { rate: "Descriptions par heure", eta: "Fin estimée", described: "Décrites", skipped: "Ignorées",
         blocked: "Refusées", failed: "En échec", uptime: "En marche depuis", running: "En cours", recent: "Derniers résultats",
-        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", tryTitle: "Essayer ces réglages sur une photo", tryPlaceholder: "Lien ou ID d\u2019une photo Immich", tryRandom: "Photo au hasard", tryRun: "Décrire", tryNote: "Utilise les réglages ci-dessus, enregistrés ou non ; rien n\u2019est écrit dans Immich.", tryPrompt: "Prompt envoyé", tryHere: "essayer", seconds: "s", actions: "Actions", newPass: "Repasser sur toute la photothèque", eraseAi: "Effacer les descriptions de l\u2019IA et tout refaire", confirmNewPass: "Arrêter le passage en cours et repartir du début de la photothèque ?", confirmErase: "Retirer toutes les descriptions de l\u2019IA de la photothèque (le texte écrit à la main est gardé), puis tout redécrire ?", erasing: "Effacement des descriptions de l\u2019IA", erased: "Descriptions de l\u2019IA effacées", notRestartable: "Les nouveaux passages demandent le mode combined.", errorsLabel: "erreurs", overwrite: "Photos à décrire", overwriteMissingAi: "sans description de l\u2019IA", overwriteAll: "toutes (réécrit les descriptions de l\u2019IA)", overwriteNone: "sans aucune description", thumbnailSize: "Image Immich utilisée", maxImageSize: "Taille envoyée au modèle (px)", timeout: "Délai d\u2019attente (s)", retries: "Essais (0 = sans limite)", retryDelay: "Délai entre essais (s)", enrich: "Ajouter la date, le lieu, les personnes et l\u2019appareil au prompt", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
+        of: "sur", left: "restantes", noBatch: "Aucun passage sur la photothèque en cours", listing: "Récupération de la liste des photos…", stateRunning: "En marche", settings: "Réglages", history: "Toutes les descriptions de l\u2019IA", historySearch: "Mot à chercher dans les descriptions", historyGo: "Chercher", previous: "Précédente", next: "Suivante", pageLabel: "page", noHistory: "Aucune description trouvée", log: "Journal", tryTitle: "Essayer ces réglages sur une photo", tryPlaceholder: "Lien ou ID d\u2019une photo Immich", tryRandom: "Photo au hasard", tryRun: "Décrire", tryNote: "Utilise les réglages ci-dessus, enregistrés ou non ; rien n\u2019est écrit dans Immich.", tryPrompt: "Prompt envoyé", tryHere: "essayer", seconds: "s", actions: "Actions", newPass: "Repasser sur toute la photothèque", eraseAi: "Effacer les descriptions de l\u2019IA et tout refaire", confirmNewPass: "Arrêter le passage en cours et repartir du début de la photothèque ?", confirmErase: "Retirer toutes les descriptions de l\u2019IA de la photothèque (le texte écrit à la main est gardé), puis tout redécrire ?", erasing: "Effacement des descriptions de l\u2019IA", erased: "Descriptions de l\u2019IA effacées", notRestartable: "Les nouveaux passages demandent le mode combined.", errorsLabel: "erreurs", overwrite: "Photos à décrire", overwriteMissingAi: "sans description de l\u2019IA", overwriteAll: "toutes (réécrit les descriptions de l\u2019IA)", overwriteNone: "sans aucune description", thumbnailSize: "Image Immich utilisée", maxImageSize: "Taille envoyée au modèle (px)", timeout: "Délai d\u2019attente (s)", retries: "Essais (0 = sans limite)", retryDelay: "Délai entre essais (s)", enrich: "Ajouter la date, le lieu, les personnes et l\u2019appareil au prompt", prompt: "Prompt", model: "Modèle", parallel: "Photos en parallèle", reasoning: "Réflexion", hostDefault: "défaut du serveur", save: "Enregistrer", reset: "Revenir aux valeurs par défaut", saved: "Enregistré", applyNote: "S\u2019applique aux photos suivantes ; les descriptions déjà écrites ne changent pas.", sourceSaved: "Réglages modifiés depuis cette page, gardés au redémarrage.", sourceDefaults: "Réglages par défaut (ligne de commande ou environnement).", notPersistent: "Pas de fichier de réglages : les changements sont perdus au redémarrage.", confirmReset: "Revenir aux réglages par défaut ?", statePaused: "En pause", pause: "Mettre en pause", resume: "Reprendre", finishing: "les photos en cours se terminent", measuring: "mesure en cours…", monitor: "nouvelles photos (surveillance)",
         nothingRunning: "Rien en cours", nothingRecent: "Pas encore de résultat", since: "depuis", took: "en",
         open: "Ouvrir dans Immich", updated: "Mis à jour", offline: "Injoignable", done: "Passage sur la photothèque terminé",
         units: ["j", "h", "min", "s"], outcome: { described: "décrite", blocked: "refusée", failed: "échec" } },
   ru: { rate: "Описаний в час", eta: "Ожидаемое завершение", described: "Описано", skipped: "Пропущено",
         blocked: "Заблокировано", failed: "Ошибки", uptime: "Работает", running: "В работе", recent: "Последние результаты",
-        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", tryTitle: "Проверить настройки на фото", tryPlaceholder: "Ссылка или ID фото в Immich", tryRandom: "Случайное фото", tryRun: "Описать", tryNote: "Использует настройки выше, сохранённые или нет; в Immich ничего не записывается.", tryPrompt: "Отправленный промпт", tryHere: "проверить", seconds: "с", actions: "Действия", newPass: "Новый проход по библиотеке", eraseAi: "Стереть описания ИИ и начать заново", confirmNewPass: "Остановить текущий проход и начать сначала?", confirmErase: "Удалить все описания ИИ из библиотеки (ручной текст сохраняется) и описать всё заново?", erasing: "Удаление описаний ИИ", erased: "Описания ИИ удалены", notRestartable: "Новые проходы требуют режима combined.", errorsLabel: "ошибок", overwrite: "Какие файлы описывать", overwriteMissingAi: "без описания ИИ", overwriteAll: "все (перезаписать описания ИИ)", overwriteNone: "без какого-либо описания", thumbnailSize: "Изображение Immich", maxImageSize: "Размер для модели (px)", timeout: "Тайм-аут (с)", retries: "Попытки (0 = без ограничения)", retryDelay: "Пауза между попытками (с)", enrich: "Добавлять в промпт дату, место, людей и камеру", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
+        of: "из", left: "осталось", noBatch: "Проход по библиотеке не выполняется", listing: "Получение списка файлов…", stateRunning: "Работает", settings: "Настройки", history: "Все описания ИИ", historySearch: "Слово для поиска в описаниях", historyGo: "Найти", previous: "Назад", next: "Далее", pageLabel: "страница", noHistory: "Описания не найдены", log: "Журнал", tryTitle: "Проверить настройки на фото", tryPlaceholder: "Ссылка или ID фото в Immich", tryRandom: "Случайное фото", tryRun: "Описать", tryNote: "Использует настройки выше, сохранённые или нет; в Immich ничего не записывается.", tryPrompt: "Отправленный промпт", tryHere: "проверить", seconds: "с", actions: "Действия", newPass: "Новый проход по библиотеке", eraseAi: "Стереть описания ИИ и начать заново", confirmNewPass: "Остановить текущий проход и начать сначала?", confirmErase: "Удалить все описания ИИ из библиотеки (ручной текст сохраняется) и описать всё заново?", erasing: "Удаление описаний ИИ", erased: "Описания ИИ удалены", notRestartable: "Новые проходы требуют режима combined.", errorsLabel: "ошибок", overwrite: "Какие файлы описывать", overwriteMissingAi: "без описания ИИ", overwriteAll: "все (перезаписать описания ИИ)", overwriteNone: "без какого-либо описания", thumbnailSize: "Изображение Immich", maxImageSize: "Размер для модели (px)", timeout: "Тайм-аут (с)", retries: "Попытки (0 = без ограничения)", retryDelay: "Пауза между попытками (с)", enrich: "Добавлять в промпт дату, место, людей и камеру", prompt: "Промпт", model: "Модель", parallel: "Файлов параллельно", reasoning: "Рассуждение", hostDefault: "по умолчанию сервера", save: "Сохранить", reset: "Вернуть по умолчанию", saved: "Сохранено", applyNote: "Применяется к следующим файлам; уже записанные описания не меняются.", sourceSaved: "Настройки изменены на этой странице и сохраняются после перезапуска.", sourceDefaults: "Настройки по умолчанию (командная строка или окружение).", notPersistent: "Нет файла настроек: изменения теряются при перезапуске.", confirmReset: "Вернуть настройки по умолчанию?", statePaused: "На паузе", pause: "Пауза", resume: "Продолжить", finishing: "текущие файлы дообрабатываются", measuring: "идёт замер…", monitor: "новые файлы (мониторинг)",
         nothingRunning: "Ничего не обрабатывается", nothingRecent: "Результатов пока нет", since: "уже", took: "за",
         open: "Открыть в Immich", updated: "Обновлено", offline: "Недоступно", done: "Проход по библиотеке завершён",
         units: ["д", "ч", "мин", "с"], outcome: { described: "описано", blocked: "заблокировано", failed: "ошибка" } },
@@ -421,10 +440,54 @@ function tryAsset(assetId) {
 }
 $("set-reset").addEventListener("click", () => { if (confirm(T.confirmReset)) sendSettings("api/settings/reset", "{}"); });
 
+let historyPage = 1;
+async function loadHistory(page) {
+  const query = $("history-query").value.trim();
+  const list = $("history-list");
+  list.replaceChildren(el("p", { class: "empty" }, "…"));
+  const response = await fetch(`api/history?page=${page}&q=${encodeURIComponent(query)}`, { cache: "no-store" });
+  if (!response.ok) { list.replaceChildren(el("p", { class: "err" }, await response.text())); return; }
+  const data = await response.json();
+  historyPage = data.page;
+  list.replaceChildren();
+  if (!data.items.length) list.append(el("p", { class: "empty" }, T.noHistory));
+  for (const item of data.items) {
+    const row = el("div", { class: "item" });
+    const info = el("div"), head = el("div", { class: "muted" });
+    const when = item.date ? new Date(item.date).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" }) : "";
+    head.append(`${when} · ${item.file_name || ""} · `, link(lastData || {}, item.asset_id));
+    const again = el("a", { class: "try-link" }, `· ${T.tryHere}`);
+    again.addEventListener("click", () => tryAsset(item.asset_id));
+    head.append(again);
+    info.append(head, el("p", { class: "desc" }, item.description));
+    row.append(thumb({ has_thumbnail: true, asset_id: item.asset_id }), info);
+    list.append(row);
+  }
+  $("history-page").textContent = `${T.pageLabel} ${data.page}`;
+  $("history-prev").disabled = data.page <= 1;
+  $("history-next").disabled = !data.has_more;
+}
+$("history-panel").addEventListener("toggle", () => { if ($("history-panel").open) loadHistory(1); });
+$("history-form").addEventListener("submit", event => { event.preventDefault(); loadHistory(1); });
+$("history-prev").addEventListener("click", () => loadHistory(historyPage - 1));
+$("history-next").addEventListener("click", () => loadHistory(historyPage + 1));
+
+async function loadLog() {
+  const response = await fetch("api/log", { cache: "no-store" });
+  if (!response.ok) return;
+  const log = $("log"), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  log.textContent = (await response.json()).join("\n");
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+$("log-panel").addEventListener("toggle", () => { if ($("log-panel").open) loadLog(); });
+
+let lastData = null;
 async function refresh() {
   try {
     const response = await fetch("api/status", { cache: "no-store" });
-    render(await response.json());
+    lastData = await response.json();
+    render(lastData);
+    if ($("log-panel").open) loadLog();
   } catch {
     $("updated").textContent = T.offline;
   }

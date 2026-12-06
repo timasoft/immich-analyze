@@ -550,6 +550,7 @@ pub fn route(request: &str, immich_url: Option<&str>) -> Response {
         },
         "/api/status" => json_status(),
         "/api/settings" => settings_response(Ok(())),
+        "/api/log" => json_response(&crate::journal::lines()),
         _ => path
             .strip_prefix("/thumbnail/")
             .and_then(|id| Uuid::parse_str(id).ok())
@@ -750,6 +751,108 @@ async fn random_response() -> Response {
     }
 }
 
+/// Assets shown per page of the history.
+const HISTORY_PAGE_SIZE: usize = 50;
+
+#[derive(Serialize)]
+struct HistoryItem {
+    asset_id: String,
+    file_name: Option<String>,
+    date: Option<String>,
+    description: String,
+}
+
+#[derive(Serialize)]
+struct HistoryPage {
+    page: usize,
+    has_more: bool,
+    items: Vec<HistoryItem>,
+}
+
+/// The text of the AI block of a description (what the model wrote), if it has one.
+fn ai_text(description: &str) -> Option<String> {
+    let block = crate::utils::get_ai_block_pattern().find(description)?;
+    Some(
+        block
+            .as_str()
+            .trim_start_matches("[AI]")
+            .trim_end_matches("[/AI]")
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// One page of AI descriptions from Immich, optionally only those containing `query`.
+async fn history_response(query_string: &str) -> Response {
+    let Some(api) = crate::actions::api() else {
+        return text_response("503 Service Unavailable", "Not ready yet".to_owned());
+    };
+    let mut page: usize = 1;
+    let mut query = String::new();
+    for (key, value) in url::form_urlencoded::parse(query_string.as_bytes()) {
+        match key.as_ref() {
+            "page" => page = value.parse().unwrap_or(1).max(1),
+            "q" => value.trim().clone_into(&mut query),
+            _ => {}
+        }
+    }
+    let search = if query.is_empty() {
+        "[AI]"
+    } else {
+        query.as_str()
+    };
+    match api.description_page(search, page, HISTORY_PAGE_SIZE).await {
+        Ok((assets, has_more)) => {
+            let mut items: Vec<HistoryItem> = assets
+                .into_iter()
+                .filter_map(|asset| {
+                    let description = ai_text(asset.exif_info?.description.as_deref()?)?;
+                    Some(HistoryItem {
+                        asset_id: asset.id,
+                        file_name: asset.original_file_name,
+                        date: asset.file_created_at,
+                        description,
+                    })
+                })
+                .collect();
+            items.sort_by(|left, right| right.date.cmp(&left.date));
+            json_response(&HistoryPage {
+                page,
+                has_more,
+                items,
+            })
+        }
+        Err(err) => text_response("502 Bad Gateway", err.user_message()),
+    }
+}
+
+/// A thumbnail kept in memory, or else the small rendition fetched from Immich.
+async fn thumbnail_response(path: &str) -> Response {
+    let Some(asset_id) = path.strip_prefix("/thumbnail/").and_then(find_asset_id) else {
+        return text_response("404 Not Found", "Not found".to_owned());
+    };
+    let bytes = if let Some(bytes) = thumbnail(asset_id) {
+        bytes
+    } else {
+        let Some(api) = crate::actions::api() else {
+            return text_response("503 Service Unavailable", "Not ready yet".to_owned());
+        };
+        match api
+            .get_thumbnail_bytes(&asset_id, crate::args::ThumbnailSize::Thumbnail)
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => return text_response("502 Bad Gateway", err.user_message()),
+        }
+    };
+    Response {
+        status: "200 OK",
+        content_type: image_content_type(&bytes),
+        cache_control: "private, max-age=3600",
+        body: bytes,
+    }
+}
+
 async fn models_response() -> Response {
     let models = match HOST_MANAGER.get() {
         Some(host_manager) => host_manager.available_models().await,
@@ -834,8 +937,19 @@ async fn serve(mut stream: TcpStream, config: Arc<PageConfig>) {
                 && value.trim().starts_with("application/json")
         });
     let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-    let response = if request.starts_with("GET /api/models ") {
+    let target = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default();
+    let (path, query_string) = target.split_once('?').unwrap_or((target, ""));
+    let is_get = request.starts_with("GET ");
+    let response = if is_get && path == "/api/models" {
         models_response().await
+    } else if is_get && path == "/api/history" {
+        history_response(query_string).await
+    } else if is_get && path.starts_with("/thumbnail/") {
+        thumbnail_response(path).await
     } else if request.starts_with("POST /api/try ") && sends_json {
         try_response(body).await
     } else if request.starts_with("POST /api/random-asset ") && sends_json {

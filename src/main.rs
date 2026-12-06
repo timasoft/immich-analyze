@@ -9,7 +9,7 @@ use immich_analyze::{
     health,
     host_manager::HostManager,
     immich_api::ApiProvider,
-    monitor,
+    journal, monitor,
     progress::Indicator,
     settings::{self, Tunables},
     status,
@@ -25,7 +25,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize logger to enable debug logging
-    env_logger::init();
+    // Console logging as before, plus the latest lines kept for the status page.
+    journal::init();
 
     let system_locale = get_system_locale();
     let available_locales = rust_i18n::available_locales!();

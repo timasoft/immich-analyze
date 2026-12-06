@@ -365,6 +365,8 @@ A **Settings** panel changes, while running, the prompt, the model (picked from 
 
 **Try these settings on a photo** (in the Settings panel) describes one photo — pasted Immich link or ID, a random photo, or "try" next to a recent result — with the settings being edited, saved or not, and shows the description, the time it took and the exact prompt sent (after enrichment). Nothing is written to Immich, and the settings in effect do not change.
 
+**All AI descriptions** pages through every description with an `[AI]` block in Immich (50 per page, every API key's library), with an optional word to search for; each entry links to Immich and can be tried with other settings. **Log** shows the latest 500 log lines (the `RUST_LOG` lines; console-only progress output is not included).
+
 Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
 
 ```yaml
