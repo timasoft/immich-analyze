@@ -49,7 +49,9 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Batch processing checks whether an asset needs analysis before downloading its thumbnail, so skipped assets are no longer downloaded.
 - Skipped assets now count toward the number done. Previously they were subtracted from the total, which made the counter and ETA misleading.
 - The ETA follows the pace of the last 50 assets instead of the average since startup, so thousands of instant skips or a long stall no longer throw it off for hours. Elapsed time and ETA read like `4h 05m` instead of raw seconds.
-- Monitor mode shows its own progress: `Monitor: 37 waiting, 12 finished, 1 failed (ETA: 25m 10s)`, at most every 30 seconds while assets finish and whenever the queue empties, plus one `Monitor: N new asset(s) queued` line per poll that finds new uploads.
+- Monitor mode shows progress the same way as batch mode, counted per burst of uploads: `Monitor: detected 5 new asset(s) (5 in this run)`, then `Monitor [ 40%] 2/5 (1m 20s, ETA: 2m 00s)` with a `Finished` / `Skipped` / `Error` line for every asset. Uploads that arrive during a burst raise the total.
+- When the monitor runs out of work it logs `Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 19:55:10)`. While idle it repeats a line like this every hour, and in combined mode one is logged after the batch pass ends, so a quiet container does not look stuck.
+- The results list at the end of a batch pass no longer prints a line for every skipped asset. Skipped assets are counted in the statistics, and one line says how many were left out.
 
 **Defaults and options**
 - The default rendition sent to the AI service is now `thumbnail` (was `preview`).
@@ -635,15 +637,29 @@ Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
 2026-11-28 16:40:13.120 -05:00 INFO      Skipped: [Eric] 944b4553-bba4-427d-9429-9ca94a76858f
 2026-11-28 16:41:02.877 -05:00 WARN  Asset 6f1c... failed, retry 1/5 in 10s: Failed to connect to Immich ...
 2026-11-28 16:45:20.511 -05:00 INFO  [ 84%] 100626/119085 (2h 38m, ETA: 6h 12m)
-2026-11-28 16:45:31.320 -05:00 INFO  Monitor: 2293 new asset(s) queued, 2293 waiting
-2026-11-28 16:46:12.004 -05:00 INFO  Monitor: 2290 waiting, 3 finished, 0 failed (ETA: 1d 01h)
+2026-11-28 16:45:31.320 -05:00 INFO  Monitor: detected 3 new asset(s) (3 in this run)
+2026-11-28 16:45:31.402 -05:00 INFO  Monitor [ 33%] 1/3 (0s, ETA: …)
+2026-11-28 16:45:31.402 -05:00 INFO      Skipped: [Eric] 0b9e1f2c-6c0e-4c55-9a3b-2f1d8e7a4c11
+2026-11-28 16:45:32.118 -05:00 INFO  Monitor [ 33%] 1/3 (0s, ETA: …)
+2026-11-28 16:45:32.118 -05:00 INFO      Processing: [Melissa] 5d2a7c90-1f44-4e0b-8b6e-91c3a0f2d7e8
+2026-11-28 16:46:12.004 -05:00 INFO  Monitor [ 67%] 2/3 (40s, ETA: 40s)
+2026-11-28 16:46:12.004 -05:00 INFO      Finished processing: [Melissa] 5d2a7c90-1f44-4e0b-8b6e-91c3a0f2d7e8 (took 40s)
+2026-11-28 16:46:52.731 -05:00 INFO  Monitor [100%] 3/3 (1m 21s)
+2026-11-28 16:46:52.731 -05:00 INFO      New uploads processed
+2026-11-28 16:46:52.731 -05:00 INFO  Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 16:47:01)
 ```
 
 The `[ 84%]` lines count down the batch pass over the existing library (batch and combined
-modes). Monitor mode has no total to count down from, so it logs the `Monitor:` lines instead:
-how many new uploads are still waiting, how many finished (described, skipped, or permanently
-rejected) and failed, and an ETA from the recent pace. In combined mode the two take turns for
-the `--max-concurrent` slots, so both keep moving.
+modes). Monitor mode counts the same way for each burst of new uploads (`Monitor [ 67%] 2/3`):
+when a poll finds uploads it logs how many, and every asset logs a line when it is described,
+skipped (already described, deleted, or permanently rejected), or fails. Uploads that arrive
+during a burst, and retries of failed assets, raise the total. When the burst is done the
+monitor logs that it is waiting and when it checks next. While idle it repeats that once an
+hour (`Monitor: idle, no new uploads for 3h 00m; still watching (…)`), so a silent log means
+nothing new was uploaded, not that the container is stuck. In combined mode the batch pass and
+the monitor take turns for the `--max-concurrent` slots, so both keep moving. When the batch
+pass ends, its results list shows only described, failed, and blocked assets; skipped assets
+are counted in the statistics.
 
 `RUST_LOG` filters all of it (default `info`). `RUST_LOG=debug` adds the module name and
 per-key request details (which key got which HTTP status for each asset). API keys are never logged.

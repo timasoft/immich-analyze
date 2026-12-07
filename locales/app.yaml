@@ -91,16 +91,14 @@ monitor.stop_signal_received:
   en: " Received %{signal}, stopping"
 monitor.stopping_monitoring:
   en: " Stopped. Analyses still in progress were abandoned; descriptions are written in one request, so none is left half-written"
-monitor.asset_detected:
-  en: " New asset detected: %{asset_id}"
+monitor.new_assets_detected:
+  en: "Monitor: detected %{count} new asset(s) (%{total} in this run)"
+monitor.burst_complete:
+  en: " New uploads processed"
+monitor.still_watching:
+  en: "Monitor: still watching for new uploads (checking every %{interval})"
 monitor.api_asset_queued:
   en: " Queued for processing: %{asset_id}"
-monitor.asset_already_described:
-  en: " Asset %{asset_id} already has a description. Skipping."
-monitor.processing_success:
-  en: " Successfully processed: %{asset_id} (took %{elapsed})"
-monitor.description_updated:
-  en: " Description updated for: %{asset_id}"
 
 # Wait for Immich
 main.waiting_for_immich:

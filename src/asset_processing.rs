@@ -15,7 +15,11 @@ use crate::{
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
 use log::info;
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -102,6 +106,32 @@ async fn process_asset(
     Ok(analysis)
 }
 
+/// The progress message for one finished asset, shared by batch and monitor mode.
+///
+/// `Finished processing: … (took 41s)`, `Skipped: …` (already described, deleted, or
+/// permanently rejected) or `Error processing …: …`.
+#[must_use]
+pub fn outcome_message(label: &str, error: Option<&AnalysisError>, elapsed: Duration) -> String {
+    match error {
+        None => rust_i18n::t!(
+            "progress.finished",
+            asset_id = label,
+            elapsed = format_duration(elapsed)
+        ),
+        Some(
+            AnalysisError::AlreadyProcessed { .. }
+            | AnalysisError::AssetNotFound { .. }
+            | AnalysisError::PermanentlyRejected { .. },
+        ) => rust_i18n::t!("progress.skipped", asset_id = label),
+        Some(err) => rust_i18n::t!(
+            "progress.error",
+            asset_id = label,
+            error = err.user_message()
+        ),
+    }
+    .into_owned()
+}
+
 /// Processes `assets` with at most `args.max_concurrent` in flight.
 pub async fn process_assets_concurrently(
     assets: Vec<AssetRef>,
@@ -168,24 +198,11 @@ pub async fn process_assets_concurrently_with_slots(
                 &progress_clone,
             )
             .await;
-            let label = immich_api_provider.asset_label(&asset_id);
-            let message = match &result {
-                Ok(_) => rust_i18n::t!(
-                    "progress.finished",
-                    asset_id = label,
-                    elapsed = format_duration(started.elapsed())
-                ),
-                Err(
-                    AnalysisError::AlreadyProcessed { .. }
-                    | AnalysisError::AssetNotFound { .. }
-                    | AnalysisError::PermanentlyRejected { .. },
-                ) => rust_i18n::t!("progress.skipped", asset_id = label),
-                Err(err) => rust_i18n::t!(
-                    "progress.error",
-                    asset_id = label,
-                    error = err.user_message()
-                ),
-            };
+            let message = outcome_message(
+                &immich_api_provider.asset_label(&asset_id),
+                result.as_ref().err(),
+                started.elapsed(),
+            );
             progress_clone.lock().await.set_message_and_inc(&message);
             (asset_id.to_string(), result)
         }
@@ -282,7 +299,11 @@ pub fn display_results(
                     "blocked" => blocked = blocked.saturating_add(1),
                     _ => {}
                 }
-                output_lines.push(line);
+                // Skipped assets (already described, or deleted) are only counted: a library
+                // run lists thousands of them, which buried the lines that matter.
+                if count_increment != "skipped" {
+                    output_lines.push(line);
+                }
             }
         }
     }
@@ -292,8 +313,23 @@ pub fn display_results(
     for line in output_lines {
         info!("{line}");
     }
+    if let Some(note) = skipped_not_listed_note(skipped) {
+        info!("{note}");
+    }
     print_statistics(successful, failed, skipped, blocked);
     print_owner_statistics(&counts_per_owner(results, immich_api_provider));
+}
+
+/// The note under the per-asset results saying how many skipped assets were left out,
+/// `None` when nothing was skipped.
+#[must_use]
+pub fn skipped_not_listed_note(skipped: u32) -> Option<String> {
+    (skipped > 0).then(|| {
+        format!(
+            "{} {skipped} skipped asset(s) not listed (already described or no longer in Immich)",
+            rust_i18n::t!("status.skipped")
+        )
+    })
 }
 
 /// One summary line per Immich key, e.g.

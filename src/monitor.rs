@@ -1,11 +1,12 @@
 use crate::{
     args::ThumbnailSize,
+    asset_processing::outcome_message,
     config::{MonitorConfig, ProcessingContext},
     error::AnalysisError,
     health::mark_activity,
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::{ApiProvider, PendingAsset},
-    progress::{MonitorCounter, MonitorOutcome, format_duration},
+    progress::{MonitorBurst, next_check_after},
     prompt_enricher::enrich_prompt_if_needed,
     slots::{Lane, Slots},
     utils::{
@@ -26,45 +27,30 @@ use uuid::Uuid;
 /// to the asset.
 ///
 /// The thumbnail is only downloaded once the policy says the asset will be analyzed, so skipped
-/// assets cost a single metadata request (same order as batch mode).
+/// assets cost a single metadata request (same order as batch mode). Once it is downloaded, the
+/// `Processing: …` line is logged through `progress`; the caller logs how the asset ended.
 ///
 /// # Errors
-/// Returns [`AnalysisError::PermanentlyRejected`] when the provider permanently refused the image,
-/// and propagates any failure of the overwrite-policy check, the thumbnail download, the
-/// analysis, or the description update.
+/// Like batch mode, a skipped asset ends in an error that is not a failure:
+/// [`AnalysisError::AlreadyProcessed`] when the overwrite policy keeps its description, and
+/// [`AnalysisError::PermanentlyRejected`] when it was blocked before or the provider permanently
+/// refused the image now. Any failure of the overwrite-policy check, the thumbnail download,
+/// the analysis, or the description update is propagated.
 pub async fn process_new_asset(
     ctx: &ProcessingContext<'_>,
     asset_id: Uuid,
     thumbnail_size: ThumbnailSize,
+    progress: &Mutex<MonitorBurst>,
 ) -> Result<(), AnalysisError> {
-    let started = Instant::now();
     let label = ctx.immich_api_provider.asset_label(&asset_id);
-    info!(
-        "{}",
-        rust_i18n::t!("monitor.asset_detected", asset_id = label)
-    );
 
     let existing_description =
         match check_overwrite_policy(ctx.immich_api_provider, &asset_id, ctx.overwrite_policy)
             .await?
         {
-            OverwriteDecision::Skip => {
-                info!(
-                    "{}",
-                    rust_i18n::t!("monitor.asset_already_described", asset_id = label)
-                );
-                return Ok(());
-            }
+            OverwriteDecision::Skip => return Err(AnalysisError::AlreadyProcessed { asset_id }),
             OverwriteDecision::SkipBlocked { reason } => {
-                warn!(
-                    "{}",
-                    rust_i18n::t!(
-                        "error.permanently_rejected",
-                        asset_id = label,
-                        reason = reason
-                    )
-                );
-                return Ok(());
+                return Err(AnalysisError::PermanentlyRejected { asset_id, reason });
             }
             OverwriteDecision::AnalyzeFresh => None,
             OverwriteDecision::PreserveExisting(desc) => Some(desc),
@@ -74,6 +60,7 @@ pub async fn process_new_asset(
         .immich_api_provider
         .get_thumbnail_bytes(&asset_id, thumbnail_size)
         .await?;
+    lock(progress).set_message(&rust_i18n::t!("progress.processing", asset_id = label));
 
     let final_prompt = enrich_prompt_if_needed(ctx, &asset_id)
         .await
@@ -97,17 +84,6 @@ pub async fn process_new_asset(
         // Logged once by the caller, together with the retry decision.
         Err(err) => return Err(err),
     };
-
-    if !rejected {
-        info!(
-            "{}",
-            rust_i18n::t!(
-                "monitor.processing_success",
-                asset_id = label,
-                elapsed = format_duration(started.elapsed())
-            )
-        );
-    }
 
     let final_description = build_final_description(
         &analysis,
@@ -136,10 +112,6 @@ pub async fn process_new_asset(
             reason: analysis.description,
         })
     } else {
-        info!(
-            "{}",
-            rust_i18n::t!("monitor.description_updated", asset_id = label)
-        );
         Ok(())
     }
 }
@@ -198,7 +170,7 @@ pub async fn run(
         slots: start
             .slots
             .unwrap_or_else(|| Slots::new(config.max_concurrent)),
-        progress: Arc::default(),
+        progress: Arc::new(Mutex::new(MonitorBurst::new(config.api_poll_interval))),
     };
 
     info!("{}", rust_i18n::t!("monitor.api_monitoring_started"));
@@ -213,8 +185,16 @@ pub async fn run(
     loop {
         poll_interval.tick().await;
         mark_activity();
+        lock(&bg_ctx.progress).set_next_check(next_check_after(
+            chrono::Local::now(),
+            config.api_poll_interval,
+        ));
         handle_api_poll(&mut state, config, &bg_ctx).await;
         spawn_due_retries(config, &bg_ctx);
+        let heartbeat = lock(&bg_ctx.progress).idle_heartbeat(std::time::Instant::now());
+        if let Some(line) = heartbeat {
+            info!("{line}");
+        }
     }
 }
 
@@ -369,8 +349,8 @@ struct BackgroundCtx {
     /// Caps how many assets are downloaded and analyzed at once (`--max-concurrent`), shared
     /// with the batch pass in combined mode.
     slots: Arc<Slots>,
-    /// Running totals for the progress line.
-    progress: Arc<Mutex<MonitorCounter>>,
+    /// Batch-style progress for the current burst of uploads, and the idle status lines.
+    progress: Arc<Mutex<MonitorBurst>>,
 }
 
 /// Locks a bookkeeping set; a poisoned lock is recovered because the data stays consistent
@@ -427,7 +407,7 @@ async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: 
         if spawn_processing(config, bg_ctx, asset.id) {
             state.known_assets.insert(asset.id);
             queued = queued.saturating_add(1);
-            info!(
+            debug!(
                 "{}",
                 rust_i18n::t!(
                     "monitor.api_asset_queued",
@@ -437,8 +417,17 @@ async fn handle_api_poll(state: &mut PollState, config: &MonitorConfig, bg_ctx: 
         }
     }
     if queued > 0 {
-        let waiting = lock(&bg_ctx.processing_assets).len();
-        info!("Monitor: {queued} new asset(s) queued, {waiting} waiting");
+        let in_run = lock(&bg_ctx.progress)
+            .burst()
+            .map_or(0, |burst| burst.total);
+        info!(
+            "{}",
+            rust_i18n::t!(
+                "monitor.new_assets_detected",
+                count = queued,
+                total = in_run
+            )
+        );
     }
     state.update_pending(
         &listing.pending,
@@ -489,23 +478,35 @@ fn spawn_due_retries(config: &MonitorConfig, bg_ctx: &BackgroundCtx) {
 /// Spawns a background task that processes `asset_id`.
 ///
 /// The task waits for a free slot in [`BackgroundCtx::slots`] before touching Immich, so at
-/// most `max_concurrent` assets are in flight; the rest queue cheaply (no image held).
+/// most `max_concurrent` assets are in flight; the rest queue cheaply (no image held). The
+/// asset is added to the progress total here, before the task can finish, so the count never
+/// runs ahead of the total.
 ///
 /// Returns `false` (and does nothing) if the asset is already being processed or queued.
 fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uuid) -> bool {
     if !lock(&bg_ctx.processing_assets).insert(asset_id) {
         return false;
     }
+    lock(&bg_ctx.progress).add(1);
 
     let task_ctx = bg_ctx.clone();
     let task_config = config.clone();
     tokio::spawn(async move {
         let _permit = task_ctx.slots.acquire(Lane::Monitor).await;
+        // Started after the slot is acquired, so queueing time is not counted.
+        let started = std::time::Instant::now();
         let result = process_monitored_asset(&task_config, &task_ctx, asset_id).await;
         lock(&task_ctx.processing_assets).remove(&asset_id);
-        let outcome = monitor_outcome(&result);
+        let message = outcome_message(
+            &task_ctx.immich_api_provider.asset_label(&asset_id),
+            result.as_ref().err(),
+            started.elapsed(),
+        );
+        let caught_up = lock(&task_ctx.progress).finish_one(&message, std::time::Instant::now());
         record_outcome(&task_config, &task_ctx, asset_id, result);
-        log_progress(&task_ctx, outcome);
+        if let Some(line) = caught_up {
+            info!("{line}");
+        }
     });
     true
 }
@@ -527,31 +528,7 @@ async fn process_monitored_asset(
     )
     .with_tag_limit(config.tag_limit);
 
-    process_new_asset(&ctx, asset_id, config.thumbnail_size).await
-}
-
-/// Classifies a processing result for the progress line: anything that leaves nothing more to
-/// do for the asset (described, skipped, permanently rejected, deleted) counts as finished.
-const fn monitor_outcome(result: &Result<(), AnalysisError>) -> MonitorOutcome {
-    match result {
-        Ok(())
-        | Err(
-            AnalysisError::AlreadyProcessed { .. }
-            | AnalysisError::AssetNotFound { .. }
-            | AnalysisError::PermanentlyRejected { .. },
-        ) => MonitorOutcome::Finished,
-        Err(_) => MonitorOutcome::Failed,
-    }
-}
-
-/// Counts one finished monitor asset and logs the progress line when it is due.
-fn log_progress(bg_ctx: &BackgroundCtx, outcome: MonitorOutcome) {
-    let waiting = lock(&bg_ctx.processing_assets).len();
-    let retries = lock(&bg_ctx.retries).len();
-    let due = lock(&bg_ctx.progress).record(outcome, waiting, retries, std::time::Instant::now());
-    if let Some(line) = due {
-        info!("{line}");
-    }
+    process_new_asset(&ctx, asset_id, config.thumbnail_size, &bg_ctx.progress).await
 }
 
 /// Logs the result of a processing task and schedules a retry for transient failures.
@@ -574,6 +551,8 @@ fn record_outcome(
     if !err.is_retryable() || config.monitor_retry_attempts == 0 {
         retries.remove(&asset_id);
         drop(retries);
+        // The progress line already said `Error processing …`; this keeps failures findable
+        // at the error level.
         if !err.is_silent_background_error() {
             error!(
                 "Background processing error for: {label}: {}",
@@ -677,7 +656,7 @@ mod tests {
             processing_assets: Arc::default(),
             retries: Arc::default(),
             slots: Slots::new(max_concurrent),
-            progress: Arc::default(),
+            progress: Arc::new(Mutex::new(MonitorBurst::new(10))),
         }
     }
 
@@ -894,9 +873,16 @@ mod tests {
             false,
         );
 
-        process_new_asset(&ctx, asset, ThumbnailSize::Thumbnail)
-            .await
-            .expect("skipping is not an error");
+        let result =
+            process_new_asset(&ctx, asset, ThumbnailSize::Thumbnail, &bg_ctx.progress).await;
+        assert!(
+            matches!(result, Err(AnalysisError::AlreadyProcessed { .. })),
+            "a skip is reported like in batch mode: {result:?}"
+        );
+        assert!(
+            !result.as_ref().expect_err("skipped").is_retryable(),
+            "and never retried"
+        );
 
         let requests = immich
             .received_requests()

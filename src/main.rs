@@ -10,7 +10,7 @@ use immich_analyze::{
     host_manager::HostManager,
     immich_api::{ApiProvider, AssetRef},
     monitor::{self, StartState},
-    progress::Indicator,
+    progress::{Indicator, format_duration},
     slots::Slots,
     utils::{default_headers, format_error_chain, init_logger, validate_args},
 };
@@ -195,6 +195,17 @@ async fn run_combined_mode(
             )
             .await;
             info!("{}", rust_i18n::t!("main.batch_mode_completed"));
+            // The results dump above is the last thing the batch pass logs; say the container
+            // keeps going, so a quiet log does not look stuck.
+            info!(
+                "{}",
+                rust_i18n::t!(
+                    "monitor.still_watching",
+                    interval = format_duration(Duration::from_secs(u64::from(
+                        args_clone.api_poll_interval
+                    )))
+                )
+            );
         })
     };
     info!(
