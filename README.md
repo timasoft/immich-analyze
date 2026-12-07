@@ -264,10 +264,10 @@ New uploads are counted the same way, per batch of uploads, and the monitor says
 INFO  Monitor: detected 3 new asset(s) (3 in this run)
 INFO  Monitor [ 67%] 2/3 (40s, ETA: 40s)
 INFO      Finished processing: [Eric] 0b9e1f2c-… (took 40s)
-INFO  Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 16:47:01)
+INFO  Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 16:47:01; next log update at 17:47:01)
 ```
 
-While idle, the monitor repeats a "still watching" line every hour, so a quiet log means nothing new was uploaded, not that the container is stuck. At the end of a library pass, the app lists what it described, what failed, and what was blocked, followed by the statistics. Skipped assets are only counted. `RUST_LOG=debug` adds request details. API keys are never logged.
+While idle, the monitor logs a "still watching" line about once an hour, at the first check after the hour is up. Each of these lines says when the next one is due ("next log update at …"), so a quiet log in between means nothing new was uploaded, not that the container is stuck. At the end of a library pass, the app lists what it described, what failed, and what was blocked, followed by the statistics. Skipped assets are only counted. `RUST_LOG=debug` adds request details. API keys are never logged.
 
 ## Failing hosts and shared GPUs
 

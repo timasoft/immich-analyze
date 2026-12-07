@@ -96,7 +96,7 @@ monitor.new_assets_detected:
 monitor.burst_complete:
   en: " New uploads processed"
 monitor.still_watching:
-  en: "Monitor: still watching for new uploads (checking every %{interval})"
+  en: "Monitor: still watching for new uploads (checking every %{interval}; while idle, a log update about every hour)"
 monitor.api_asset_queued:
   en: " Queued for processing: %{asset_id}"
 

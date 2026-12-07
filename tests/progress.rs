@@ -46,6 +46,7 @@ use immich_analyze::{
     asset_processing::skipped_not_listed_note,
     progress::{
         IDLE_HEARTBEAT_INTERVAL, MonitorBurst, RateWindow, format_duration, next_check_after,
+        next_idle_line_at,
     },
 };
 use std::time::{Duration, Instant};
@@ -140,7 +141,10 @@ fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
 
     progress.add(2);
     assert_eq!(progress.burst().map(|burst| burst.total), Some(2));
-    assert_eq!(progress.finish_one("Skipped: a", now), None);
+    assert_eq!(
+        progress.finish_one("Skipped: a", now, evening(19, 54, 0)),
+        None
+    );
 
     // An upload arriving mid-burst raises the total instead of starting over.
     progress.add(1);
@@ -152,16 +156,20 @@ fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
     );
 
     assert_eq!(
-        progress.finish_one("Finished processing: b (took 40s)", now),
+        progress.finish_one(
+            "Finished processing: b (took 40s)",
+            now,
+            evening(19, 54, 30)
+        ),
         None
     );
     progress.set_next_check(evening(19, 55, 10));
     let caught_up = progress
-        .finish_one("Error processing c: timeout", now)
+        .finish_one("Error processing c: timeout", now, evening(19, 55, 5))
         .expect("the last asset ends the burst");
     assert_eq!(
         caught_up,
-        "Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 19:55:10)"
+        "Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 19:55:10; next log update at 20:55:10)"
     );
     assert!(progress.burst().is_none(), "reset for the next burst");
 
@@ -175,45 +183,77 @@ fn the_idle_heartbeat_repeats_hourly_and_never_during_a_burst() {
     let start = Instant::now();
     let mut progress = MonitorBurst::new(30);
 
-    assert_eq!(progress.idle_heartbeat(start), None, "idling starts now");
     assert_eq!(
-        progress.idle_heartbeat(start + Duration::from_mins(1)),
+        progress.idle_heartbeat(start, evening(20, 0, 0)),
+        None,
+        "idling starts now"
+    );
+    assert_eq!(
+        progress.idle_heartbeat(start + Duration::from_mins(1), evening(20, 1, 0)),
         None
     );
 
     let hour = start + IDLE_HEARTBEAT_INTERVAL;
     progress.set_next_check(evening(21, 0, 30));
     assert_eq!(
-        progress.idle_heartbeat(hour).as_deref(),
+        progress.idle_heartbeat(hour, evening(21, 0, 0)).as_deref(),
         Some(
-            "Monitor: idle, no new uploads for 1h 00m; still watching (checking every 30s, next check at 21:00:30)"
+            "Monitor: idle, no new uploads for 1h 00m; still watching (checking every 30s, next check at 21:00:30; next log update at 22:00:00)"
         )
     );
     assert_eq!(
-        progress.idle_heartbeat(hour + Duration::from_mins(1)),
+        progress.idle_heartbeat(hour + Duration::from_mins(1), evening(21, 1, 0)),
         None,
         "not again until another hour has passed"
     );
     let two_hours = hour + IDLE_HEARTBEAT_INTERVAL;
     assert!(
         progress
-            .idle_heartbeat(two_hours)
+            .idle_heartbeat(two_hours, evening(22, 0, 0))
             .is_some_and(|line| line.contains("no new uploads for 2h 00m")),
         "counts from when idling began"
     );
 
     progress.add(1);
     assert_eq!(
-        progress.idle_heartbeat(two_hours + IDLE_HEARTBEAT_INTERVAL),
+        progress.idle_heartbeat(two_hours + IDLE_HEARTBEAT_INTERVAL, evening(23, 0, 0)),
         None,
         "busy"
     );
     let done = two_hours + Duration::from_secs(5);
-    assert!(progress.finish_one("Skipped: x", done).is_some());
+    assert!(
+        progress
+            .finish_one("Skipped: x", done, evening(22, 0, 5))
+            .is_some()
+    );
     assert_eq!(
-        progress.idle_heartbeat(done + Duration::from_mins(1)),
+        progress.idle_heartbeat(done + Duration::from_mins(1), evening(22, 1, 5)),
         None,
         "the waiting line just went out"
+    );
+}
+
+#[test]
+fn the_next_log_update_is_the_first_poll_an_hour_later() {
+    // A 10-minute interval lined up with the hour: the poll exactly an hour later.
+    assert_eq!(
+        next_idle_line_at(evening(16, 34, 53), evening(16, 44, 53), 600),
+        evening(17, 34, 53)
+    );
+    // Logged between polls (end of a burst): the first poll at least an hour later.
+    assert_eq!(
+        next_idle_line_at(evening(16, 40, 0), evening(16, 44, 53), 600),
+        evening(17, 44, 53)
+    );
+    // A short interval lands within seconds of the hour.
+    assert_eq!(
+        next_idle_line_at(evening(19, 55, 5), evening(19, 55, 10), 10),
+        evening(20, 55, 10)
+    );
+    // A poll interval longer than an hour: the very next poll.
+    assert_eq!(
+        next_idle_line_at(evening(16, 0, 0), evening(18, 0, 0), 7200),
+        evening(18, 0, 0)
     );
 }
 
