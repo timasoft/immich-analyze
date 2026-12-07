@@ -27,6 +27,8 @@ services:
 
 Then run `docker compose up -d immich-analyze`. A rootless Podman Quadlet setup is in the docs.
 
+If the log stops partway or the summary is missing under Podman Quadlet, systemd's journal hit its log limit. Add `LogRateLimitIntervalSec=0` to the `[Service]` section of the `.container` file to fix it.
+
 ## Documentation
 
 Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:

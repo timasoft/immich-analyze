@@ -142,7 +142,7 @@ fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
     progress.add(2);
     assert_eq!(progress.burst().map(|burst| burst.total), Some(2));
     assert_eq!(
-        progress.finish_one("Skipped: a", now, evening(19, 54, 0)),
+        progress.finish_one("Skipped: a", false, now, evening(19, 54, 0)),
         None
     );
 
@@ -158,6 +158,7 @@ fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
     assert_eq!(
         progress.finish_one(
             "Finished processing: b (took 40s)",
+            false,
             now,
             evening(19, 54, 30)
         ),
@@ -165,7 +166,12 @@ fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
     );
     progress.set_next_check(evening(19, 55, 10));
     let caught_up = progress
-        .finish_one("Error processing c: timeout", now, evening(19, 55, 5))
+        .finish_one(
+            "Error processing c: timeout",
+            false,
+            now,
+            evening(19, 55, 5),
+        )
         .expect("the last asset ends the burst");
     assert_eq!(
         caught_up,
@@ -223,7 +229,7 @@ fn the_idle_heartbeat_repeats_hourly_and_never_during_a_burst() {
     let done = two_hours + Duration::from_secs(5);
     assert!(
         progress
-            .finish_one("Skipped: x", done, evening(22, 0, 5))
+            .finish_one("Skipped: x", false, done, evening(22, 0, 5))
             .is_some()
     );
     assert_eq!(
@@ -324,4 +330,45 @@ fn a_logged_asset_resets_the_skip_interval() {
         "a skip right after a logged asset stays quiet"
     );
     assert!(indicator.inc_quiet("Skipped: c", logged + SKIP_PROGRESS_INTERVAL));
+}
+
+#[test]
+fn large_monitor_bursts_throttle_skips_but_small_ones_list_them() {
+    use immich_analyze::progress::MONITOR_LIST_EVERY_ASSET_UP_TO;
+
+    let now = Instant::now();
+    let wall = evening(12, 0, 0);
+    let mut small = MonitorBurst::new(10);
+    small.add(2);
+    assert!(small.finish_one("Skipped: a", true, now, wall).is_none());
+    assert_eq!(
+        small.burst().map(|burst| burst.current_message.as_str()),
+        Some("Skipped: a"),
+        "a small burst shows each skip"
+    );
+
+    let mut large = MonitorBurst::new(10);
+    large.add(MONITOR_LIST_EVERY_ASSET_UP_TO + 1);
+    assert!(large.finish_one("Skipped: a", true, now, wall).is_none());
+    assert!(
+        large
+            .finish_one("Skipped: b", true, now + Duration::from_secs(1), wall)
+            .is_none()
+    );
+    let burst = large.burst().expect("counting");
+    assert_eq!(burst.current, 2, "skips still count");
+    assert!(
+        burst.current_message.is_empty(),
+        "but are not logged one by one"
+    );
+    assert!(
+        large
+            .finish_one("Finished processing: c (took 40s)", false, now, wall)
+            .is_none()
+    );
+    assert_eq!(
+        large.burst().map(|burst| burst.current_message.as_str()),
+        Some("Finished processing: c (took 40s)"),
+        "described assets are always logged"
+    );
 }

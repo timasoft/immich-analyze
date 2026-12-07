@@ -259,7 +259,7 @@ INFO      Finished processing: [Eric] 0b9e1f2c-… (took 40s)
 INFO  Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 16:47:01; next log update at 17:47:01)
 ```
 
-While idle, the monitor logs a "still watching" line about once an hour, at the first check after the hour is up. Each of these lines says when the next one is due ("next log update at …"), so a quiet log in between means nothing new was uploaded, not that the container is stuck. At the end of a library pass, the app lists what it described, what failed, and what was blocked, followed by the statistics. Skipped assets are only counted. `RUST_LOG=debug` adds request details. API keys are never logged.
+While idle, the monitor logs a "still watching" line about once an hour, at the first check after the hour is up. Each of these lines says when the next one is due ("next log update at …"), so a quiet log in between means nothing new was uploaded, not that the container is stuck. At the end of a library pass, the app lists the failed and blocked assets (the first 100 of each), counts the described and skipped ones, and prints the statistics. The descriptions themselves are in Immich, and `RUST_LOG=debug` lists everything that was left out. Bursts of more than 50 new uploads show skips in the progress line only, like the library pass. `RUST_LOG=debug` adds request details. API keys are never logged.
 
 ## Failing hosts and shared GPUs
 

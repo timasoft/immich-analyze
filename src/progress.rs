@@ -15,6 +15,12 @@ const RATE_WINDOW: usize = 50;
 /// of the pass, results and statistics included.
 pub const SKIP_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Monitor bursts up to this many assets log every asset, skips included.
+///
+/// In larger bursts (a phone re-uploading thousands of photos that are already described),
+/// skips are throttled like in the batch pass ([`Indicator::inc_quiet`]).
+pub const MONITOR_LIST_EVERY_ASSET_UP_TO: u64 = 50;
+
 /// How long the monitor stays silent while idle before logging that it is still watching.
 pub const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_hours(1);
 
@@ -286,17 +292,23 @@ impl MonitorBurst {
 
     /// Counts one finished asset (described, skipped, blocked or failed) and logs the status
     /// line with `message`. `now` and `wall` are the same moment on the monotonic and the
-    /// local clock.
+    /// local clock. A `skipped` asset in a burst larger than
+    /// [`MONITOR_LIST_EVERY_ASSET_UP_TO`] only updates the throttled progress line.
     ///
     /// Returns the waiting line to log when this was the last asset of the burst.
     pub fn finish_one(
         &mut self,
         message: &str,
+        skipped: bool,
         now: Instant,
         wall: DateTime<Local>,
     ) -> Option<String> {
         let burst = self.burst.as_mut()?;
-        burst.set_message_and_inc(message);
+        if skipped && burst.total > MONITOR_LIST_EVERY_ASSET_UP_TO {
+            burst.inc_quiet(message, now);
+        } else {
+            burst.set_message_and_inc(message);
+        }
         if burst.current < burst.total {
             return None;
         }
