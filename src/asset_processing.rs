@@ -233,6 +233,17 @@ impl RunCounts {
         }
     }
 
+    /// The sum of `self` and `other`.
+    #[must_use]
+    pub const fn plus(self, other: &Self) -> Self {
+        Self {
+            successful: self.successful.saturating_add(other.successful),
+            failed: self.failed.saturating_add(other.failed),
+            skipped: self.skipped.saturating_add(other.skipped),
+            blocked: self.blocked.saturating_add(other.blocked),
+        }
+    }
+
     #[must_use]
     pub fn total(&self) -> u64 {
         [self.successful, self.failed, self.skipped, self.blocked]
@@ -257,13 +268,24 @@ pub fn counts_per_owner(
         else {
             continue;
         };
-        let category = match result {
-            Ok(_) => "success",
-            Err(err) => handle_error_result(asset_id, err).0,
-        };
-        per_owner.entry(owner).or_default().record(category);
+        per_owner
+            .entry(owner)
+            .or_default()
+            .record(result_category(asset_id, result));
     }
     per_owner
+}
+
+/// How one batch result is counted: `success`, `failed`, `skipped` or `blocked`.
+#[must_use]
+pub fn result_category(
+    asset_id: &str,
+    result: &Result<ImageAnalysisResult, AnalysisError>,
+) -> &'static str {
+    match result {
+        Ok(_) => "success",
+        Err(err) => handle_error_result(asset_id, err).0,
+    }
 }
 
 pub fn display_results(

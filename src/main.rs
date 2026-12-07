@@ -10,6 +10,7 @@ use immich_analyze::{
     host_manager::HostManager,
     immich_api::{ApiProvider, AssetRef},
     monitor::{self, StartState},
+    notify,
     progress::{Indicator, format_duration},
     slots::Slots,
     utils::{default_headers, format_error_chain, init_logger, validate_args},
@@ -98,6 +99,9 @@ async fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             )
         );
         provider.resolve_key_names().await;
+        if args.immich_notifications && !args.monitor {
+            notify::log_notification_setup(&provider);
+        }
         Arc::new(provider)
     };
 
@@ -277,6 +281,7 @@ async fn run_batch_mode(
     );
     log_overwrite_policy(args);
 
+    let started = std::time::Instant::now();
     let progress = Arc::new(tokio::sync::Mutex::new(Indicator::new(
         assets.len() as u64,
         &rust_i18n::t!("progress.processing_complete"),
@@ -294,5 +299,8 @@ async fn run_batch_mode(
 
     if !args.no_final_output {
         display_results(&results, args.max_concurrent > 1, immich_api_provider);
+    }
+    if args.immich_notifications {
+        notify::send_batch_notifications(&results, immich_api_provider, started.elapsed()).await;
     }
 }

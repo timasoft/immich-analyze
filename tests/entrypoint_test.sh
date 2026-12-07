@@ -54,9 +54,10 @@ expect "overwrite policy wins" "--combined --overwrite-policy missing-ai" IMMICH
 expect "legacy overwrite switch" "--combined --overwrite-existing" IMMICH_ANALYZE_OVERWRITE_EXISTING=true
 expect "all value options" "--combined --interface llamacpp --model-name m --thumbnail-size preview" \
     IMMICH_ANALYZE_INTERFACE=llamacpp IMMICH_ANALYZE_MODEL_NAME=m IMMICH_ANALYZE_THUMBNAIL_SIZE=preview
-expect "all switches" "--combined --enrich-prompt --preserve-human --disable-ai-wrapper --no-final-output --no-wait-for-immich --no-preflight-model-check" \
+expect "all switches" "--combined --enrich-prompt --preserve-human --disable-ai-wrapper --no-final-output --immich-notifications --no-wait-for-immich --no-preflight-model-check" \
     IMMICH_ANALYZE_ENRICH_PROMPT=true IMMICH_ANALYZE_PRESERVE_HUMAN=true IMMICH_ANALYZE_DISABLE_AI_WRAPPER=true \
-    IMMICH_ANALYZE_NO_FINAL_OUTPUT=true IMMICH_ANALYZE_WAIT_FOR_IMMICH=false IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false
+    IMMICH_ANALYZE_NO_FINAL_OUTPUT=true IMMICH_ANALYZE_IMMICH_NOTIFICATIONS=true \
+    IMMICH_ANALYZE_WAIT_FOR_IMMICH=false IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false
 expect "all numbers" "--combined --max-concurrent 1 --unavailable-duration 2 --timeout 3 --health-port 4 --api-poll-interval 5 --max-retries 6 --retry-delay-seconds 7 --breaker-failure-threshold 11 --breaker-max-cooldown 12 --wait-timeout 8 --wait-retry-interval 9 --max-image-size 10" \
     IMMICH_ANALYZE_MAX_CONCURRENT=1 IMMICH_ANALYZE_UNAVAILABLE_DURATION=2 IMMICH_ANALYZE_TIMEOUT=3 IMMICH_ANALYZE_HEALTH_PORT=4 \
     IMMICH_ANALYZE_API_POLL_INTERVAL=5 IMMICH_ANALYZE_MAX_RETRIES=6 IMMICH_ANALYZE_RETRY_DELAY_SECONDS=7 \

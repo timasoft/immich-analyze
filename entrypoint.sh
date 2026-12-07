@@ -87,6 +87,7 @@ add_switch IMMICH_ANALYZE_ENRICH_PROMPT true --enrich-prompt
 add_switch IMMICH_ANALYZE_PRESERVE_HUMAN true --preserve-human
 add_switch IMMICH_ANALYZE_DISABLE_AI_WRAPPER true --disable-ai-wrapper
 add_switch IMMICH_ANALYZE_NO_FINAL_OUTPUT true --no-final-output
+add_switch IMMICH_ANALYZE_IMMICH_NOTIFICATIONS true --immich-notifications
 add_switch IMMICH_ANALYZE_WAIT_FOR_IMMICH false --no-wait-for-immich
 add_switch IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK false --no-preflight-model-check
 

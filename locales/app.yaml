@@ -127,6 +127,8 @@ error.http_error_with_details_for_test_completion:
   en: " HTTP error %{status} for test completion. Response: %{response}"
 error.http_error_with_details_for_asset:
   en: " HTTP error %{status} for asset %{asset_id}. Response: %{response}"
+error.http_error_with_details_for_notification:
+  en: " HTTP error %{status} for Immich notification. Response: %{response}"
 error.empty_response:
   en: " Model returned empty description for asset %{asset_id}"
 error.json_parsing_with_details_for_assets_list:
@@ -137,6 +139,8 @@ error.json_parsing_with_details_for_test_completion:
   en: " JSON parsing error for test completion: %{error}"
 error.json_parsing_with_details_for_asset:
   en: " JSON parsing error for %{asset_id}: %{error}"
+error.json_parsing_with_details_for_notification:
+  en: " JSON parsing error for Immich notification: %{error}"
 error.critical_processing_error:
   en: " Critical processing error for %{asset_id}"
 error.incompatible_flags:
