@@ -183,15 +183,17 @@ pub async fn run(
     poll_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
-        poll_interval.tick().await;
+        // The idle heartbeat is timed from when each poll was scheduled, not from when it
+        // finished: a poll that ran a little faster than the one an hour earlier would
+        // otherwise push the hourly line one whole poll interval late.
+        let tick = poll_interval.tick().await.into_std();
+        let tick_wall = chrono::Local::now();
         mark_activity();
-        lock(&bg_ctx.progress).set_next_check(next_check_after(
-            chrono::Local::now(),
-            config.api_poll_interval,
-        ));
+        lock(&bg_ctx.progress)
+            .set_next_check(next_check_after(tick_wall, config.api_poll_interval));
         handle_api_poll(&mut state, config, &bg_ctx).await;
         spawn_due_retries(config, &bg_ctx);
-        let heartbeat = lock(&bg_ctx.progress).idle_heartbeat(std::time::Instant::now());
+        let heartbeat = lock(&bg_ctx.progress).idle_heartbeat(tick, tick_wall);
         if let Some(line) = heartbeat {
             info!("{line}");
         }
@@ -502,7 +504,11 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
             result.as_ref().err(),
             started.elapsed(),
         );
-        let caught_up = lock(&task_ctx.progress).finish_one(&message, std::time::Instant::now());
+        let caught_up = lock(&task_ctx.progress).finish_one(
+            &message,
+            std::time::Instant::now(),
+            chrono::Local::now(),
+        );
         record_outcome(&task_config, &task_ctx, asset_id, result);
         if let Some(line) = caught_up {
             info!("{line}");
