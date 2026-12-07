@@ -1,6 +1,6 @@
 use crate::{
     args::ThumbnailSize,
-    asset_processing::outcome_message,
+    asset_processing::{is_skip, outcome_message},
     config::{MonitorConfig, ProcessingContext},
     error::AnalysisError,
     health::mark_activity,
@@ -506,6 +506,7 @@ fn spawn_processing(config: &MonitorConfig, bg_ctx: &BackgroundCtx, asset_id: Uu
         );
         let caught_up = lock(&task_ctx.progress).finish_one(
             &message,
+            result.as_ref().err().is_some_and(is_skip),
             std::time::Instant::now(),
             chrono::Local::now(),
         );

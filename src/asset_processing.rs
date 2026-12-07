@@ -14,7 +14,7 @@ use crate::{
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
-use log::info;
+use log::{debug, info};
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -311,16 +311,63 @@ pub fn display_results(
 ) {
     info!("{}", rust_i18n::t!("main.analysis_results"));
     info!("{}", "-".repeat(31));
-    let mut successful = 0_u32;
-    let mut failed = 0_u32;
-    let mut skipped = 0_u32;
-    let mut blocked = 0_u32;
-    let mut output_lines = Vec::new();
+    let listing = results_listing(results, use_sorting);
+    for line in &listing.debug {
+        debug!("{line}");
+    }
+    for line in &listing.info {
+        info!("{line}");
+    }
+    let counts = listing.counts;
+    print_statistics(
+        counts.successful,
+        counts.failed,
+        counts.skipped,
+        counts.blocked,
+    );
+    print_owner_statistics(&counts_per_owner(results, immich_api_provider));
+}
+
+/// How many failed and how many blocked assets the results list shows at most; the rest are
+/// counted in one line (and listed with `RUST_LOG=debug`).
+pub const RESULTS_LIST_LIMIT: usize = 100;
+
+/// What the end-of-batch results list logs, split by level.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ResultsListing {
+    /// Logged at info: up to [`RESULTS_LIST_LIMIT`] failed and blocked assets each, and one
+    /// count line each for described assets, failed/blocked assets past the limit, and
+    /// skipped assets.
+    pub info: Vec<String>,
+    /// Logged at debug only: every described asset with its description, and the failed and
+    /// blocked assets past the limit.
+    pub debug: Vec<String>,
+    /// Counts by outcome, for the statistics.
+    pub counts: RunCounts,
+}
+
+/// Builds the end-of-batch results list.
+///
+/// Listing every asset at info level printed a line (with its description) per described
+/// asset, which for a pass that described thousands of photos goes over the systemd
+/// journal's rate limit, and the journal then drops the end of the log, statistics included.
+/// Described assets are therefore only counted (their descriptions are in Immich), and failed
+/// and blocked assets, the ones that may need attention, are listed up to
+/// [`RESULTS_LIST_LIMIT`] each. Everything left out is still logged at debug level.
+#[must_use]
+pub fn results_listing(
+    results: &[(String, Result<ImageAnalysisResult, AnalysisError>)],
+    use_sorting: bool,
+) -> ResultsListing {
+    let mut counts = RunCounts::default();
+    let mut described = Vec::new();
+    let mut failed = Vec::new();
+    let mut blocked = Vec::new();
     for (asset_id, result) in results {
         match result {
             Ok(analysis) => {
-                successful = successful.saturating_add(1);
-                output_lines.push(format!(
+                counts.record("success");
+                described.push(format!(
                     "{} [{}] {}\n{}",
                     rust_i18n::t!("status.success"),
                     asset_id,
@@ -329,33 +376,52 @@ pub fn display_results(
                 ));
             }
             Err(err) => {
-                let (count_increment, line) = handle_error_result(asset_id, err);
-                match count_increment {
-                    "success" => successful = successful.saturating_add(1),
-                    "failed" => failed = failed.saturating_add(1),
-                    "skipped" => skipped = skipped.saturating_add(1),
-                    "blocked" => blocked = blocked.saturating_add(1),
+                let (category, line) = handle_error_result(asset_id, err);
+                counts.record(category);
+                match category {
+                    "success" => described.push(line),
+                    "failed" => failed.push(line),
+                    "blocked" => blocked.push(line),
+                    // Skipped assets are only counted.
                     _ => {}
-                }
-                // Skipped assets (already described, or deleted) are only counted: a library
-                // run lists thousands of them, which buried the lines that matter.
-                if count_increment != "skipped" {
-                    output_lines.push(line);
                 }
             }
         }
     }
     if use_sorting {
-        output_lines.sort();
+        described.sort();
+        failed.sort();
+        blocked.sort();
     }
-    for line in output_lines {
-        info!("{line}");
+
+    let mut listing = ResultsListing {
+        counts,
+        ..ResultsListing::default()
+    };
+    if !described.is_empty() {
+        listing.info.push(format!(
+            "{} {} asset(s) described; the descriptions are in Immich (RUST_LOG=debug lists them here)",
+            rust_i18n::t!("status.success"),
+            described.len()
+        ));
+        listing.debug.append(&mut described);
     }
-    if let Some(note) = skipped_not_listed_note(skipped) {
-        info!("{note}");
+    for (lines, what) in [(failed, "failed"), (blocked, "blocked")] {
+        let mut lines = lines;
+        let rest = lines.split_off(lines.len().min(RESULTS_LIST_LIMIT));
+        listing.info.append(&mut lines);
+        if !rest.is_empty() {
+            listing.info.push(format!(
+                "… and {} more {what} asset(s) not listed (RUST_LOG=debug lists all)",
+                rest.len()
+            ));
+            listing.debug.extend(rest);
+        }
     }
-    print_statistics(successful, failed, skipped, blocked);
-    print_owner_statistics(&counts_per_owner(results, immich_api_provider));
+    if let Some(note) = skipped_not_listed_note(counts.skipped) {
+        listing.info.push(note);
+    }
+    listing
 }
 
 /// The note under the per-asset results saying how many skipped assets were left out,
