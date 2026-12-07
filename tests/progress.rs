@@ -276,3 +276,52 @@ fn skipped_assets_are_summarized_instead_of_listed() {
         "{note}"
     );
 }
+
+#[test]
+fn skips_log_the_progress_line_at_most_every_interval_and_always_at_the_end() {
+    use immich_analyze::progress::{Indicator, SKIP_PROGRESS_INTERVAL};
+
+    let mut indicator = Indicator::new(4, "Processing completed");
+    let start = indicator.start_time;
+
+    assert!(
+        indicator.inc_quiet("Skipped: a", start),
+        "the first skip shows where the pass is"
+    );
+    assert!(
+        !indicator.inc_quiet("Skipped: b", start + Duration::from_secs(1)),
+        "then quiet"
+    );
+    assert!(
+        indicator.inc_quiet("Skipped: c", start + SKIP_PROGRESS_INTERVAL),
+        "again once the interval has passed"
+    );
+    assert_eq!(indicator.current, 3);
+    assert!(
+        indicator.current_message.is_empty(),
+        "the line carries no skip message"
+    );
+
+    assert!(
+        indicator.inc_quiet(
+            "Skipped: d",
+            start + SKIP_PROGRESS_INTERVAL + Duration::from_secs(1)
+        ),
+        "the last asset always logs, with the finish message"
+    );
+    assert_eq!(indicator.current, 4);
+}
+
+#[test]
+fn a_logged_asset_resets_the_skip_interval() {
+    use immich_analyze::progress::{Indicator, SKIP_PROGRESS_INTERVAL};
+
+    let mut indicator = Indicator::new(10, "done");
+    indicator.set_message_and_inc("Finished processing: a (took 40s)");
+    let logged = indicator.last_display.expect("logged");
+    assert!(
+        !indicator.inc_quiet("Skipped: b", logged + Duration::from_secs(1)),
+        "a skip right after a logged asset stays quiet"
+    );
+    assert!(indicator.inc_quiet("Skipped: c", logged + SKIP_PROGRESS_INTERVAL));
+}

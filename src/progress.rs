@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local, TimeDelta};
-use log::info;
+use log::{debug, info};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -7,6 +7,13 @@ use std::{
 
 /// How many recent completions the ETA is based on.
 const RATE_WINDOW: usize = 50;
+
+/// How often the batch pass logs its progress line at most while it only skips assets.
+///
+/// A restart re-checks the whole library, and logging two lines per skipped asset (about
+/// 1,800 lines a second) overflows the systemd journal's rate limit, which then drops the end
+/// of the pass, results and statistics included.
+pub const SKIP_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How long the monitor stays silent while idle before logging that it is still watching.
 pub const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_hours(1);
@@ -87,6 +94,8 @@ pub struct Indicator {
     pub rate: RateWindow,
     /// Prefix for the status line (`Monitor`), empty for the batch pass.
     pub label: String,
+    /// When the status line was last logged, for [`Self::inc_quiet`].
+    pub last_display: Option<Instant>,
 }
 
 impl Indicator {
@@ -100,6 +109,7 @@ impl Indicator {
             finish_message: finish_message.to_owned(),
             rate: RateWindow::default(),
             label: String::new(),
+            last_display: None,
         }
     }
 
@@ -126,6 +136,26 @@ impl Indicator {
     pub fn set_message_and_inc(&mut self, message: &str) {
         message.clone_into(&mut self.current_message);
         self.inc();
+    }
+
+    /// Counts one skipped asset without a line of its own: `message` is logged at debug level,
+    /// and the status line only when [`SKIP_PROGRESS_INTERVAL`] has passed since the last one,
+    /// or when this was the last asset (which also logs the finish message).
+    ///
+    /// Returns whether the status line was logged.
+    pub fn inc_quiet(&mut self, message: &str, now: Instant) -> bool {
+        self.current = self.current.saturating_add(1);
+        self.rate.record(now);
+        debug!("   {message}");
+        let due = self.current >= self.total
+            || self
+                .last_display
+                .is_none_or(|last| now.saturating_duration_since(last) >= SKIP_PROGRESS_INTERVAL);
+        if due {
+            self.current_message.clear();
+            self.display_at(now);
+        }
+        due
     }
 
     /// The `[ 42%] 123/456 (elapsed, ETA: …)` part of the progress line.
@@ -161,9 +191,15 @@ impl Indicator {
         )
     }
 
-    pub fn display(&self) {
+    pub fn display(&mut self) {
+        self.display_at(Instant::now());
+    }
+
+    /// Logs the status line as of `now`, then the finish message or the current message.
+    fn display_at(&mut self, now: Instant) {
+        self.last_display = Some(now);
         let done = self.current >= self.total;
-        info!("{}", self.status_line(Instant::now()));
+        info!("{}", self.status_line(now));
         if done {
             info!("   {}", self.finish_message);
         } else if !self.current_message.is_empty() {
