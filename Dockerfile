@@ -34,7 +34,7 @@ RUN touch src/main.rs src/lib.rs && \
     cargo build --release --locked
 
 # ---- Stage 2: runtime -------------------------------------------------------
-FROM alpine:3.24
+FROM alpine:3.25
 
 # bash: entrypoint.sh
 # ca-certificates: TLS trust store for HTTPS Immich / AI endpoints
