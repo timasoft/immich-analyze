@@ -41,7 +41,13 @@ fn counters_saturate_instead_of_overflowing() {
     assert_eq!(indicator.current, u64::MAX);
 }
 
-use immich_analyze::progress::{MonitorCounter, MonitorOutcome, RateWindow, format_duration};
+use chrono::{Local, TimeZone as _};
+use immich_analyze::{
+    asset_processing::skipped_not_listed_note,
+    progress::{
+        IDLE_HEARTBEAT_INTERVAL, MonitorBurst, RateWindow, format_duration, next_check_after,
+    },
+};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -90,48 +96,6 @@ fn no_eta_before_two_completions() {
 }
 
 #[test]
-fn the_monitor_counter_logs_at_most_every_30_seconds_and_when_the_queue_empties() {
-    let start = Instant::now();
-    let mut counter = MonitorCounter::default();
-
-    let first = counter.record(MonitorOutcome::Finished, 10, 0, start);
-    assert_eq!(
-        first.as_deref(),
-        Some("Monitor: 10 waiting, 1 finished, 0 failed")
-    );
-
-    let soon = counter.record(MonitorOutcome::Failed, 9, 1, start + Duration::from_secs(5));
-    assert_eq!(soon, None, "rate-limited");
-
-    let later = counter
-        .record(
-            MonitorOutcome::Finished,
-            8,
-            1,
-            start + Duration::from_secs(40),
-        )
-        .expect("due after 30 s");
-    assert!(
-        later.starts_with("Monitor: 8 waiting, 2 finished, 1 failed, 1 to retry (ETA: "),
-        "{later}"
-    );
-
-    let empty = counter.record(
-        MonitorOutcome::Finished,
-        0,
-        0,
-        start + Duration::from_secs(41),
-    );
-    assert_eq!(
-        empty.as_deref(),
-        Some("Monitor: 0 waiting, 3 finished, 1 failed"),
-        "always logged when the queue empties"
-    );
-    assert_eq!(counter.finished(), 3);
-    assert_eq!(counter.failed(), 1);
-}
-
-#[test]
 fn the_status_line_shows_human_eta_after_two_completions() {
     let mut indicator = Indicator::new(10, "All done");
     let start = indicator.start_time;
@@ -141,4 +105,134 @@ fn the_status_line_shows_human_eta_after_two_completions() {
 
     let line = indicator.status_line(start + Duration::from_secs(30));
     assert_eq!(line, "[ 20%] 2/10 (30s, ETA: 4m 00s)");
+}
+
+#[test]
+fn a_labeled_status_line_is_prefixed() {
+    let mut indicator = immich_analyze::progress::Indicator::new(5, "done").with_label("Monitor");
+    let start = indicator.start_time;
+    indicator.current = 2;
+    assert_eq!(
+        indicator.status_line(start + Duration::from_secs(5)),
+        "Monitor [ 40%] 2/5 (5s, ETA: …)"
+    );
+}
+
+#[test]
+fn the_total_grows_with_work_that_arrives_while_counting() {
+    let mut indicator = immich_analyze::progress::Indicator::new(2, "done");
+    indicator.add_total(3);
+    assert_eq!(indicator.total, 5);
+}
+
+fn evening(hour: u32, minute: u32, second: u32) -> chrono::DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 12, 6, hour, minute, second)
+        .single()
+        .expect("unambiguous local time")
+}
+
+#[test]
+fn a_monitor_burst_counts_x_of_y_and_resets_when_the_queue_empties() {
+    let now = Instant::now();
+    let mut progress = MonitorBurst::new(10);
+    assert!(progress.burst().is_none(), "idle at startup");
+
+    progress.add(2);
+    assert_eq!(progress.burst().map(|burst| burst.total), Some(2));
+    assert_eq!(progress.finish_one("Skipped: a", now), None);
+
+    // An upload arriving mid-burst raises the total instead of starting over.
+    progress.add(1);
+    let burst = progress.burst().expect("still counting");
+    assert_eq!((burst.current, burst.total), (1, 3));
+    assert_eq!(
+        burst.status_line(burst.start_time),
+        "Monitor [ 33%] 1/3 (0s, ETA: …)"
+    );
+
+    assert_eq!(
+        progress.finish_one("Finished processing: b (took 40s)", now),
+        None
+    );
+    progress.set_next_check(evening(19, 55, 10));
+    let caught_up = progress
+        .finish_one("Error processing c: timeout", now)
+        .expect("the last asset ends the burst");
+    assert_eq!(
+        caught_up,
+        "Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 19:55:10)"
+    );
+    assert!(progress.burst().is_none(), "reset for the next burst");
+
+    progress.add(4);
+    let next = progress.burst().expect("a new burst");
+    assert_eq!((next.current, next.total), (0, 4));
+}
+
+#[test]
+fn the_idle_heartbeat_repeats_hourly_and_never_during_a_burst() {
+    let start = Instant::now();
+    let mut progress = MonitorBurst::new(30);
+
+    assert_eq!(progress.idle_heartbeat(start), None, "idling starts now");
+    assert_eq!(
+        progress.idle_heartbeat(start + Duration::from_mins(1)),
+        None
+    );
+
+    let hour = start + IDLE_HEARTBEAT_INTERVAL;
+    progress.set_next_check(evening(21, 0, 30));
+    assert_eq!(
+        progress.idle_heartbeat(hour).as_deref(),
+        Some(
+            "Monitor: idle, no new uploads for 1h 00m; still watching (checking every 30s, next check at 21:00:30)"
+        )
+    );
+    assert_eq!(
+        progress.idle_heartbeat(hour + Duration::from_mins(1)),
+        None,
+        "not again until another hour has passed"
+    );
+    let two_hours = hour + IDLE_HEARTBEAT_INTERVAL;
+    assert!(
+        progress
+            .idle_heartbeat(two_hours)
+            .is_some_and(|line| line.contains("no new uploads for 2h 00m")),
+        "counts from when idling began"
+    );
+
+    progress.add(1);
+    assert_eq!(
+        progress.idle_heartbeat(two_hours + IDLE_HEARTBEAT_INTERVAL),
+        None,
+        "busy"
+    );
+    let done = two_hours + Duration::from_secs(5);
+    assert!(progress.finish_one("Skipped: x", done).is_some());
+    assert_eq!(
+        progress.idle_heartbeat(done + Duration::from_mins(1)),
+        None,
+        "the waiting line just went out"
+    );
+}
+
+#[test]
+fn the_next_check_is_one_interval_away() {
+    assert_eq!(
+        next_check_after(evening(19, 55, 0), 10),
+        evening(19, 55, 10)
+    );
+}
+
+#[test]
+fn skipped_assets_are_summarized_instead_of_listed() {
+    assert_eq!(skipped_not_listed_note(0), None);
+    let note = skipped_not_listed_note(4_210).expect("some skipped");
+    assert!(
+        note.ends_with(
+            "4210 skipped asset(s) not listed (already described or no longer in Immich)"
+        ),
+        "{note}"
+    );
 }

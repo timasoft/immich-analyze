@@ -9,6 +9,8 @@ pub enum Subject {
     ModelsList,
     TestCompletion,
     Asset(Uuid),
+    /// An Immich notification (`POST /api/admin/notifications`).
+    Notification,
 }
 
 impl Display for Subject {
@@ -18,6 +20,7 @@ impl Display for Subject {
             Self::ModelsList => f.write_str("models list"),
             Self::TestCompletion => f.write_str("test completion"),
             Self::Asset(asset_id) => write!(f, "asset {asset_id}"),
+            Self::Notification => f.write_str("Immich notification"),
         }
     }
 }
@@ -119,6 +122,11 @@ impl AnalysisError {
                     status = status.to_string(),
                     response = response
                 ),
+                Subject::Notification => rust_i18n::t!(
+                    "error.http_error_with_details_for_notification",
+                    status = status.to_string(),
+                    response = response
+                ),
             }
             .to_string(),
             Self::EmptyResponse { asset_id } => {
@@ -140,6 +148,10 @@ impl AnalysisError {
                 Subject::Asset(asset_id) => rust_i18n::t!(
                     "error.json_parsing_with_details_for_asset",
                     asset_id = asset_id,
+                    error = error,
+                ),
+                Subject::Notification => rust_i18n::t!(
+                    "error.json_parsing_with_details_for_notification",
                     error = error,
                 ),
             }

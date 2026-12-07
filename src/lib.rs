@@ -27,6 +27,7 @@ pub mod health;
 pub mod host_manager;
 pub mod immich_api;
 pub mod monitor;
+pub mod notify;
 pub mod progress;
 pub mod prompt_enricher;
 pub mod slots;

@@ -274,9 +274,41 @@ fn is_not_found(status: StatusCode, body: &str) -> bool {
 
 /// Response of `GET /api/users/me` (only the field used for log labels).
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MyUser {
     #[serde(default)]
+    id: Option<Uuid>,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
+    is_admin: bool,
+}
+
+/// The Immich user behind one API key, from `GET /api/users/me`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyUser {
+    /// Immich user ID.
+    pub id: Uuid,
+    /// Display name, `None` when empty.
+    pub name: Option<String>,
+    /// Whether the user is an Immich admin (needed to create notifications).
+    pub is_admin: bool,
+}
+
+/// One notification for the bell in Immich's web UI, sent with
+/// [`ApiProvider::create_notification`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImmichNotification {
+    /// Immich user who sees it.
+    pub user_id: Uuid,
+    pub title: String,
+    pub description: String,
+    /// `success`, `warning`, `error` or `info`.
+    pub level: &'static str,
+    /// Always `Custom`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
 }
 
 async fn read_error_body(response: Response) -> String {
@@ -302,6 +334,9 @@ pub struct ApiProvider {
     /// Immich user name behind each key (same order as `clients`), filled by
     /// [`Self::resolve_key_names`]; `None` until resolved or when the lookup failed.
     key_names: Arc<Mutex<Vec<Option<String>>>>,
+    /// Immich user behind each key (same order as `clients`), filled by
+    /// [`Self::resolve_key_names`]; `None` until resolved or when the lookup failed.
+    key_users: Arc<Mutex<Vec<Option<KeyUser>>>>,
 }
 
 impl std::fmt::Debug for ApiProvider {
@@ -381,11 +416,13 @@ impl ApiProvider {
         }
 
         let key_names = Arc::new(Mutex::new(vec![None; clients.len()]));
+        let key_users = Arc::new(Mutex::new(vec![None; clients.len()]));
         Ok(Self {
             clients,
             base_url,
             routing: Arc::default(),
             key_names,
+            key_users,
         })
     }
 
@@ -449,10 +486,20 @@ impl ApiProvider {
             let name = match client.get(url.clone()).send().await {
                 Ok(response) if response.status().is_success() => {
                     match response.json::<MyUser>().await {
-                        Ok(user) if !user.name.trim().is_empty() => {
-                            Some(user.name.trim().to_owned())
+                        Ok(user) => {
+                            let name =
+                                Some(user.name.trim().to_owned()).filter(|name| !name.is_empty());
+                            if let Some(id) = user.id
+                                && let Some(slot) = self.lock_key_users().get_mut(key)
+                            {
+                                *slot = Some(KeyUser {
+                                    id,
+                                    name: name.clone(),
+                                    is_admin: user.is_admin,
+                                });
+                            }
+                            name
                         }
-                        Ok(_) => None,
                         Err(err) => {
                             warn!(
                                 "Immich key #{number}: could not parse its user: {}",
@@ -489,6 +536,91 @@ impl ApiProvider {
                 }
             }
         }
+    }
+
+    fn lock_key_users(&self) -> MutexGuard<'_, Vec<Option<KeyUser>>> {
+        self.key_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The Immich user behind `key`, once [`Self::resolve_key_names`] has looked it up.
+    #[must_use]
+    pub fn key_user(&self, key: usize) -> Option<KeyUser> {
+        self.lock_key_users().get(key).cloned().flatten()
+    }
+
+    /// Every resolved key user, in key order (a user with two keys appears twice).
+    #[must_use]
+    pub fn key_users(&self) -> Vec<KeyUser> {
+        self.lock_key_users().iter().flatten().cloned().collect()
+    }
+
+    /// The first key that belongs to an Immich admin: the only kind that may create
+    /// notifications.
+    #[must_use]
+    pub fn admin_key(&self) -> Option<usize> {
+        self.lock_key_users()
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|user| user.is_admin))
+    }
+
+    /// The Immich user who owns `asset_id`: the owner the listing reported, or else the user
+    /// behind the first key that listed it. `None` for an asset no listing has reported, or
+    /// when neither is known.
+    #[must_use]
+    pub fn asset_owner_user(&self, asset_id: &Uuid) -> Option<Uuid> {
+        let route = *self.routing().assets.get(asset_id)?;
+        route
+            .owner
+            .or_else(|| self.key_user(route.first_key).map(|user| user.id))
+    }
+
+    /// Creates a notification in Immich's web UI (the bell) with the first admin key.
+    ///
+    /// Calls `POST /api/admin/notifications`, which needs an admin key with the
+    /// `notification.create` permission.
+    ///
+    /// # Errors
+    /// [`AnalysisError::InvalidConfig`] when no key belongs to an admin (or the users were not
+    /// resolved), [`AnalysisError::ImmichConnectionError`] when Immich cannot be reached, and
+    /// [`AnalysisError::HttpError`] for any non-success answer (403: the key lacks
+    /// `notification.create`).
+    pub async fn create_notification(
+        &self,
+        notification: &ImmichNotification,
+    ) -> Result<(), AnalysisError> {
+        let key = self
+            .admin_key()
+            .ok_or_else(|| AnalysisError::InvalidConfig {
+                error: "no Immich API key belongs to an admin, so notifications cannot be created"
+                    .to_owned(),
+            })?;
+        let client = self
+            .clients
+            .get(key)
+            .ok_or_else(|| AnalysisError::InvalidConfig {
+                error: format!("Immich key #{} is missing", key.saturating_add(1)),
+            })?;
+        let url = self.endpoint("/api/admin/notifications")?;
+        let response = client
+            .post(url)
+            .json(notification)
+            .send()
+            .await
+            .map_err(|err| AnalysisError::ImmichConnectionError {
+                asset_id: None,
+                error: format_error_chain(&err),
+            })?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        Err(AnalysisError::HttpError {
+            status,
+            subject: Subject::Notification,
+            response: read_error_body(response).await,
+        })
     }
 
     /// Locks the routing table; a poisoned lock is recovered (the table is only a hint).

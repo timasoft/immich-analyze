@@ -177,6 +177,11 @@ pub struct Args {
     /// replaced (human text included), and later runs cannot tell AI text from human text
     #[arg(long, default_value_t = false, conflicts_with = "preserve_human")]
     pub disable_ai_wrapper: bool,
+    /// Send a notification to the bell in Immich's web UI when the batch pass finishes: each
+    /// user whose assets got a description is told how many, and the admin gets the totals.
+    /// Needs a key that belongs to an Immich admin, with the `notification.create` permission
+    #[arg(long, default_value_t = false)]
+    pub immich_notifications: bool,
     /// Disable final output with analysis results and statistics after batch processing
     #[arg(long, default_value_t = false)]
     pub no_final_output: bool,

@@ -49,7 +49,10 @@ Compared with upstream 0.6.1 (modified November 2026). For the current version s
 - Batch processing checks whether an asset needs analysis before downloading its thumbnail, so skipped assets are no longer downloaded.
 - Skipped assets now count toward the number done. Previously they were subtracted from the total, which made the counter and ETA misleading.
 - The ETA follows the pace of the last 50 assets instead of the average since startup, so thousands of instant skips or a long stall no longer throw it off for hours. Elapsed time and ETA read like `4h 05m` instead of raw seconds.
-- Monitor mode shows its own progress: `Monitor: 37 waiting, 12 finished, 1 failed (ETA: 25m 10s)`, at most every 30 seconds while assets finish and whenever the queue empties, plus one `Monitor: N new asset(s) queued` line per poll that finds new uploads.
+- Monitor mode shows progress the same way as batch mode, counted per burst of uploads: `Monitor: detected 5 new asset(s) (5 in this run)`, then `Monitor [ 40%] 2/5 (1m 20s, ETA: 2m 00s)` with a `Finished` / `Skipped` / `Error` line for every asset. Uploads that arrive during a burst raise the total.
+- When the monitor runs out of work it logs `Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 19:55:10)`. While idle it repeats a line like this every hour, and in combined mode one is logged after the batch pass ends, so a quiet container does not look stuck.
+- The results list at the end of a batch pass no longer prints a line for every skipped asset. Skipped assets are counted in the statistics, and one line says how many were left out.
+- Optional notifications in Immich's web UI (`IMMICH_ANALYZE_IMMICH_NOTIFICATIONS=true`, off by default). See [Immich notifications](#immich-notifications).
 
 **Defaults and options**
 - The default rendition sent to the AI service is now `thumbnail` (was `preview`).
@@ -291,6 +294,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --co
 | `IMMICH_ANALYZE_TIMEOUT` | AI request timeout in seconds (one analysis, including time queued in the model server). The health check allows this plus 60 s without activity | `300` |
 | `IMMICH_ANALYZE_IMMICH_TIMEOUT` | Timeout in seconds for each Immich API request, including the thumbnail download. Raise it for `fullsize` over a slow connection | `60` |
 | `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | If true, store the AI text without the `[AI]...[/AI]` wrapper. The whole description is replaced, human text included, and later runs cannot tell AI text from human text. Incompatible with `IMMICH_ANALYZE_PRESERVE_HUMAN`; with policy `missing-ai` every asset is re-analyzed on every run | `false` |
+| `IMMICH_ANALYZE_IMMICH_NOTIFICATIONS` | If true, send a notification to the bell in Immich's web UI when the batch pass finishes (batch and combined mode). See [Immich notifications](#immich-notifications) | `false` |
 | `IMMICH_ANALYZE_NO_FINAL_OUTPUT` | If true, disable final output with analysis results and statistics after batch processing | `false` |
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Initial delay between retry cycles in seconds; doubles each cycle (with jitter) up to the max cooldown. Also the first pause after a 429 without `Retry-After` | `5` |
@@ -451,6 +455,9 @@ Options:
 
       --disable-ai-wrapper
           Store the AI text without the `[AI]...[/AI]` wrapper. The whole description is then replaced (human text included), and later runs cannot tell AI text from human text
+
+      --immich-notifications
+          Send a notification to the bell in Immich's web UI when the batch pass finishes: each user whose assets got a description is told how many, and the admin gets the totals. Needs a key that belongs to an Immich admin, with the `notification.create` permission
 
       --no-final-output
           Disable final output with analysis results and statistics after batch processing
@@ -635,18 +642,50 @@ Every line has a timestamp (local time from `TZ`, UTC if unset) and a level:
 2026-11-28 16:40:13.120 -05:00 INFO      Skipped: [Eric] 944b4553-bba4-427d-9429-9ca94a76858f
 2026-11-28 16:41:02.877 -05:00 WARN  Asset 6f1c... failed, retry 1/5 in 10s: Failed to connect to Immich ...
 2026-11-28 16:45:20.511 -05:00 INFO  [ 84%] 100626/119085 (2h 38m, ETA: 6h 12m)
-2026-11-28 16:45:31.320 -05:00 INFO  Monitor: 2293 new asset(s) queued, 2293 waiting
-2026-11-28 16:46:12.004 -05:00 INFO  Monitor: 2290 waiting, 3 finished, 0 failed (ETA: 1d 01h)
+2026-11-28 16:45:31.320 -05:00 INFO  Monitor: detected 3 new asset(s) (3 in this run)
+2026-11-28 16:45:31.402 -05:00 INFO  Monitor [ 33%] 1/3 (0s, ETA: …)
+2026-11-28 16:45:31.402 -05:00 INFO      Skipped: [Eric] 0b9e1f2c-6c0e-4c55-9a3b-2f1d8e7a4c11
+2026-11-28 16:45:32.118 -05:00 INFO  Monitor [ 33%] 1/3 (0s, ETA: …)
+2026-11-28 16:45:32.118 -05:00 INFO      Processing: [Melissa] 5d2a7c90-1f44-4e0b-8b6e-91c3a0f2d7e8
+2026-11-28 16:46:12.004 -05:00 INFO  Monitor [ 67%] 2/3 (40s, ETA: 40s)
+2026-11-28 16:46:12.004 -05:00 INFO      Finished processing: [Melissa] 5d2a7c90-1f44-4e0b-8b6e-91c3a0f2d7e8 (took 40s)
+2026-11-28 16:46:52.731 -05:00 INFO  Monitor [100%] 3/3 (1m 21s)
+2026-11-28 16:46:52.731 -05:00 INFO      New uploads processed
+2026-11-28 16:46:52.731 -05:00 INFO  Monitor: all caught up, waiting for new uploads (checking every 10s, next check at 16:47:01)
 ```
 
 The `[ 84%]` lines count down the batch pass over the existing library (batch and combined
-modes). Monitor mode has no total to count down from, so it logs the `Monitor:` lines instead:
-how many new uploads are still waiting, how many finished (described, skipped, or permanently
-rejected) and failed, and an ETA from the recent pace. In combined mode the two take turns for
-the `--max-concurrent` slots, so both keep moving.
+modes). Monitor mode counts the same way for each burst of new uploads (`Monitor [ 67%] 2/3`):
+when a poll finds uploads it logs how many, and every asset logs a line when it is described,
+skipped (already described, deleted, or permanently rejected), or fails. Uploads that arrive
+during a burst, and retries of failed assets, raise the total. When the burst is done the
+monitor logs that it is waiting and when it checks next. While idle it repeats that once an
+hour (`Monitor: idle, no new uploads for 3h 00m; still watching (…)`), so a silent log means
+nothing new was uploaded, not that the container is stuck. In combined mode the batch pass and
+the monitor take turns for the `--max-concurrent` slots, so both keep moving. When the batch
+pass ends, its results list shows only described, failed, and blocked assets; skipped assets
+are counted in the statistics.
 
 `RUST_LOG` filters all of it (default `info`). `RUST_LOG=debug` adds the module name and
 per-key request details (which key got which HTTP status for each asset). API keys are never logged.
+
+### Immich notifications
+
+With `IMMICH_ANALYZE_IMMICH_NOTIFICATIONS=true` (`--immich-notifications`), immich-analyze
+posts to the bell in Immich's web UI when the batch pass over the library finishes, in batch
+and combined mode:
+
+- Each user whose photos got a description sees their own count, e.g. *391 of your photos and
+  videos got an AI description (3 failed). The pass took 4h 05m.*
+- The admin also gets the totals for every user, e.g. *All users: 1203 described, 3 failed
+  (Eric: 812, Melissa: 391).*
+- Nothing is sent when no asset was described. Monitor mode sends no notifications.
+
+Immich only lets admins create notifications. One of your keys must therefore belong to an admin and have
+the `notification.create` permission (or "all"), and every notification is sent with that key.
+The other users' keys need nothing extra. Each key also needs `user.read`, so that immich-analyze
+can tell which user and admin are behind it. At startup the log says which key will send the notifications,
+or warns that none can. A failed notification is logged and never stops the run.
 
 ### Enable Debug Logging
 ```bash
@@ -706,6 +745,7 @@ The API key used must have the following permissions enabled in the Immich admin
 | `/api/assets/{id}`           | PUT    | `asset.update`                                  | Write generated descriptions back to assets |
 | `/api/assets/{id}`           | GET    | `asset.read`                                    | Check asset existence and read metadata     |
 | `/api/users/me`              | GET    | `user.read` (optional)                          | Show each key's owner name in logs (`key #1 (Eric)`); without it logs show the key number only |
+| `/api/admin/notifications`   | POST   | `notification.create` (optional, admin key only) | Only with `--immich-notifications`: notify users in Immich's web UI when the batch pass finishes |
 
 > **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled.
 
