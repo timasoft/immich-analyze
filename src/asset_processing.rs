@@ -118,11 +118,7 @@ pub fn outcome_message(label: &str, error: Option<&AnalysisError>, elapsed: Dura
             asset_id = label,
             elapsed = format_duration(elapsed)
         ),
-        Some(
-            AnalysisError::AlreadyProcessed { .. }
-            | AnalysisError::AssetNotFound { .. }
-            | AnalysisError::PermanentlyRejected { .. },
-        ) => rust_i18n::t!("progress.skipped", asset_id = label),
+        Some(err) if is_skip(err) => rust_i18n::t!("progress.skipped", asset_id = label),
         Some(err) => rust_i18n::t!(
             "progress.error",
             asset_id = label,
@@ -130,6 +126,18 @@ pub fn outcome_message(label: &str, error: Option<&AnalysisError>, elapsed: Dura
         ),
     }
     .into_owned()
+}
+
+/// Whether `err` means the asset was skipped rather than failed: it already has a
+/// description, no longer exists, or was permanently rejected by the provider before.
+#[must_use]
+pub const fn is_skip(err: &AnalysisError) -> bool {
+    matches!(
+        err,
+        AnalysisError::AlreadyProcessed { .. }
+            | AnalysisError::AssetNotFound { .. }
+            | AnalysisError::PermanentlyRejected { .. }
+    )
 }
 
 /// Processes `assets` with at most `args.max_concurrent` in flight.
@@ -203,7 +211,15 @@ pub async fn process_assets_concurrently_with_slots(
                 result.as_ref().err(),
                 started.elapsed(),
             );
-            progress_clone.lock().await.set_message_and_inc(&message);
+            let mut progress = progress_clone.lock().await;
+            // Skips (most of the library on every restart) only show up in the throttled
+            // progress line, so they cannot flood the log; see `SKIP_PROGRESS_INTERVAL`.
+            if result.as_ref().err().is_some_and(is_skip) {
+                progress.inc_quiet(&message, Instant::now());
+            } else {
+                progress.set_message_and_inc(&message);
+            }
+            drop(progress);
             (asset_id.to_string(), result)
         }
     }))

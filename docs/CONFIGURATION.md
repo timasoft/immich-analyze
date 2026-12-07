@@ -248,6 +248,8 @@ INFO  [ 84%] 100626/119085 (2h 38m, ETA: 6h 12m)
 INFO      Finished processing: [Melissa] 5d2a7c90-… (took 40s)
 ```
 
+Every described or failed asset gets its own line. Assets that are skipped (most of the library after the first run) don't, so a restart doesn't print tens of thousands of lines. While the pass is only skipping, the progress line appears every 10 seconds. `RUST_LOG=debug` also shows a line for each skipped asset. That much output can go over the systemd journal's rate limit, which then drops lines; see [Troubleshooting](#troubleshooting).
+
 New uploads are counted the same way, per batch of uploads, and the monitor says when it has nothing to do:
 
 ```
@@ -278,6 +280,7 @@ With OpenRouter, the defaults are fine.
 - **Slow analysis:** keep the `thumbnail` size. If descriptions miss detail, try `IMMICH_ANALYZE_THUMBNAIL_SIZE=preview` with `IMMICH_ANALYZE_MAX_IMAGE_SIZE=1024`.
 - **Hosts keep getting paused:** see [Failing hosts and shared GPUs](#failing-hosts-and-shared-gpus).
 - **Need more detail:** run with `RUST_LOG=debug`.
+- **The log stops partway and the summary is missing:** the systemd journal (Podman's default under Quadlet, and where `podman logs` and Dozzle read from) drops lines from a service that logs more than about 10,000 lines in 30 seconds. `journalctl --since today | grep -i suppressed` shows whether that happened. Add `LogRateLimitIntervalSec=0` to the `[Service]` section of the `.container` file to switch the limit off for this service.
 
 ## Development
 
