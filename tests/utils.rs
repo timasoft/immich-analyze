@@ -397,6 +397,26 @@ async fn build_final_description_replaces_an_existing_ai_block() {
 }
 
 #[tokio::test]
+async fn build_final_description_keeps_dollar_signs_when_replacing_an_ai_block() {
+    let existing = "Human note\n[AI]\nold text\n[/AI]".to_owned();
+
+    let description = build_final_description(
+        &analysis("Price $0.0012, then $12.78 and ${name}"),
+        &unreachable_provider(),
+        true,
+        Some(existing),
+        false,
+    )
+    .await
+    .expect("no lookup needed");
+
+    assert_eq!(
+        description,
+        "Human note\n\n[AI]\nPrice $0.0012, then $12.78 and ${name}\n[/AI]"
+    );
+}
+
+#[tokio::test]
 async fn build_final_description_appends_when_there_is_no_ai_block() {
     let description = build_final_description(
         &analysis("new text"),
