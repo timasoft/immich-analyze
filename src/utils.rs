@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use log::{debug, warn};
-use regex::Regex;
+use regex::{NoExpand, Regex};
 use reqwest::{
     StatusCode,
     header::{HeaderMap, HeaderValue, USER_AGENT},
@@ -243,8 +243,10 @@ pub async fn build_final_description(
 
     let re = get_ai_block_pattern();
     if re.is_match(&existing) {
+        // NoExpand: the model's text may contain `$` (prices, tickers), which `replace`
+        // would otherwise expand as capture-group references.
         Ok(re
-            .replace(&existing, format!("\n{ai_wrapped}\n"))
+            .replace(&existing, NoExpand(&format!("\n{ai_wrapped}\n")))
             .trim()
             .to_owned())
     } else {

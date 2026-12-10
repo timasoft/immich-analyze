@@ -37,7 +37,7 @@ fn model_lists_are_read_from_the_interface_specific_field() {
     );
     assert_eq!(
         Interface::Ollama.model_names(&json!({})),
-        Vec::<String>::new()
+        [] as [std::string::String; 0]
     );
 }
 
