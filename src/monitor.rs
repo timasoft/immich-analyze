@@ -5,6 +5,8 @@ use crate::{
     host_manager::{HostManager, ImageAnalysisResult},
     immich_api::ApiProvider,
     prompt_enricher::enrich_prompt_if_needed,
+    settings,
+    status::{self, Outcome, Source},
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
     },
@@ -50,6 +52,7 @@ pub async fn process_new_asset(
                 "{}",
                 rust_i18n::t!("monitor.asset_already_described", asset_id = asset_id)
             );
+            status::asset_finished(asset_id, Source::Monitor, Outcome::Skipped);
             return Ok(());
         }
         Ok(OverwriteDecision::SkipBlocked { reason }) => {
@@ -61,6 +64,7 @@ pub async fn process_new_asset(
                     reason = reason
                 )
             );
+            status::asset_finished(asset_id, Source::Monitor, Outcome::Blocked(reason));
             return Ok(());
         }
         Ok(OverwriteDecision::AnalyzeFresh) => None,
@@ -126,6 +130,11 @@ pub async fn process_new_asset(
         println!(
             "{}",
             rust_i18n::t!("monitor.description_updated", asset_id = asset_id)
+        );
+        status::asset_finished(
+            asset_id,
+            Source::Monitor,
+            Outcome::Described(analysis.description.clone()),
         );
     }
 
@@ -228,6 +237,11 @@ async fn handle_api_poll(
     config: &MonitorConfig,
     bg_ctx: &BackgroundCtx,
 ) {
+    // While paused, skip this poll without moving `last_poll_time`: the next poll after
+    // resuming picks up the assets added meanwhile.
+    if !*is_first_poll && status::is_paused() {
+        return;
+    }
     let assets_result = if *is_first_poll {
         bg_ctx.immich_api_provider.get_assets().await
     } else {
@@ -290,16 +304,28 @@ async fn handle_api_poll(
                     let config_clone = config.clone();
 
                     tokio::spawn(async move {
+                        let _slot = status::acquire_slot().await;
                         rust_i18n::set_locale(&config_clone.lang);
 
                         let thumbnail_data = match bg_ctx_clone
                             .immich_api_provider
-                            .get_thumbnail_bytes(&asset_id, config_clone.thumbnail_size)
+                            .get_thumbnail_bytes(
+                                &asset_id,
+                                settings::get(
+                                    |tunables| tunables.thumbnail_size,
+                                    config_clone.thumbnail_size,
+                                ),
+                            )
                             .await
                         {
                             Ok(data) => data,
                             Err(err) => {
                                 error!("Failed to get thumbnail for asset {asset_id}: {err}");
+                                status::asset_finished(
+                                    asset_id,
+                                    Source::Monitor,
+                                    Outcome::Failed(err.user_message()),
+                                );
                                 bg_ctx_clone
                                     .processing_assets
                                     .lock()
@@ -309,17 +335,36 @@ async fn handle_api_poll(
                             }
                         };
 
+                        let prompt = settings::prompt_or(&bg_ctx_clone.prompt);
                         let ctx = ProcessingContext::new(
                             &bg_ctx_clone.immich_api_provider,
-                            &bg_ctx_clone.prompt,
+                            &prompt,
                             &bg_ctx_clone.host_manager,
-                            config_clone.overwrite_policy,
-                            config_clone.enrich_prompt,
+                            settings::get(
+                                |tunables| tunables.overwrite_policy,
+                                config_clone.overwrite_policy,
+                            ),
+                            settings::get(
+                                |tunables| tunables.enrich_prompt,
+                                config_clone.enrich_prompt,
+                            ),
                             config_clone.preserve_human,
                             config_clone.disable_ai_wrapper,
                         );
 
+                        status::asset_started(asset_id, Source::Monitor, thumbnail_data.clone());
                         let result = process_new_asset(&ctx, thumbnail_data, asset_id).await;
+                        if let Err(err) = &result {
+                            let outcome = match err {
+                                AnalysisError::AlreadyProcessed { .. }
+                                | AnalysisError::AssetNotFound { .. } => Outcome::Skipped,
+                                AnalysisError::PermanentlyRejected { reason, .. } => {
+                                    Outcome::Blocked(reason.clone())
+                                }
+                                _ => Outcome::Failed(err.user_message()),
+                            };
+                            status::asset_finished(asset_id, Source::Monitor, outcome);
+                        }
 
                         {
                             let mut processing = bg_ctx_clone

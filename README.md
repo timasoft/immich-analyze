@@ -20,6 +20,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
+- Optional status web page: assets being described right now with their thumbnails, latest descriptions, counters, descriptions per hour, estimated finish time, and a pause / resume button (`--status-port`)
 - Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
@@ -180,6 +181,12 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Delay between retry cycles in seconds | `5` |
 | `IMMICH_ANALYZE_HEALTH_PORT` | Port for health check HTTP server (0 to disable) | `3000` |
+| `IMMICH_ANALYZE_REASONING_EFFORT` | Reasoning effort sent with each request: `none`, `minimal`, `low`, `medium`, `high` (llama.cpp: `chat_template_kwargs.reasoning_effort`; OpenRouter: `reasoning.effort`; ignored for Ollama). Unset = host default | unset |
+| `IMMICH_ANALYZE_SETTINGS_FILE` | JSON file where settings changed on the status page are saved; when it exists it takes precedence over the prompt, model, max concurrency and reasoning effort given in the environment | unset |
+| `IMMICH_ANALYZE_STATUS_PORT` | Port for the status web page (0 to disable) | `0` |
+| `IMMICH_ANALYZE_STATUS_BIND` | Address the status web page listens on; set `0.0.0.0` in Docker and publish the port | `127.0.0.1` |
+| `IMMICH_ANALYZE_STATUS_PASSWORD` | Password for the status page (HTTP Basic authentication); unset = no password | unset |
+| `IMMICH_ANALYZE_STATUS_USER` | User name for the status page when a password is set | `admin` |
 | `IMMICH_ANALYZE_WAIT_FOR_IMMICH` | Wait for Immich to become available on startup | `true` |
 | `IMMICH_ANALYZE_WAIT_TIMEOUT` | Maximum time in seconds to wait for Immich (0 = no limit) | `120` |
 | `IMMICH_ANALYZE_WAIT_RETRY_INTERVAL` | Interval in seconds between retry attempts when waiting | `5` |
@@ -254,6 +261,18 @@ Options:
           Interval in seconds between retry attempts when waiting for Immich [default: 5]
       --health-port <HEALTH_PORT>
           Port for health check HTTP server (0 to disable) [default: 3000]
+      --reasoning-effort <REASONING_EFFORT>
+          Reasoning effort sent with each request (llama.cpp and OpenRouter; unset = host default) [possible values: none, minimal, low, medium, high]
+      --settings-file <SETTINGS_FILE>
+          JSON file where settings changed on the status page are saved; when it exists, it takes precedence over the prompt, model, max concurrency and reasoning effort given here
+      --status-port <STATUS_PORT>
+          Port for the status web page (0 to disable) [default: 0]
+      --status-user <STATUS_USER>
+          User name for the status page when a password is set [default: admin]
+      --status-password <STATUS_PASSWORD>
+          Password protecting the status page (HTTP Basic authentication); unset = no password [env: IMMICH_ANALYZE_STATUS_PASSWORD]
+      --status-bind <STATUS_BIND>
+          Address the status web page listens on (use 0.0.0.0 to reach it from outside a container) [default: 127.0.0.1]
   -h, --help
           Print help (see more with '--help')
   -V, --version
@@ -334,6 +353,31 @@ immich-analyze \
   --hosts "http://ollama-server:11434" \
   --no-final-output
 ```
+
+### Status Page
+Set a port to follow a long run from a browser: the assets being described right now (with their thumbnails), the latest descriptions, counters, descriptions per hour over the last hour, and an estimated finish time for the pass over the existing library. The page refreshes itself every 5 seconds; `/api/status` returns the same data as JSON.
+
+A button pauses and resumes processing (`POST /api/pause`, `POST /api/resume`, with `Content-Type: application/json`). Pausing lets the assets in progress finish and starts no new one; monitor mode stops polling and catches up after resuming. The pause is not saved: processing always starts running.
+
+A **Settings** panel changes, while running, the prompt, the model (picked from the models the hosts serve), the number of assets processed in parallel, the reasoning effort, which assets to describe (overwrite policy), prompt enrichment, the Immich rendition and the image size sent to the model, the timeout and the retries. Changes apply to the next assets; descriptions already written are not touched. Two **Actions** need combined mode for the second one to restart:
+- **New pass over the library** stops the current pass (assets already started finish) and starts again from the beginning of the library: useful after changing the prompt with the overwrite policy set to `all`.
+- **Erase AI descriptions and start over** waits for the assets in progress, removes every `[AI]...[/AI]` block from the library (text written by hand around them is kept; every API key's library is covered), then starts a new pass.
+
+**Try these settings on a photo** (in the Settings panel) describes one photo — pasted Immich link or ID, a random photo, or "try" next to a recent result — with the settings being edited, saved or not, and shows the description, the time it took and the exact prompt sent (after enrichment). Nothing is written to Immich, and the settings in effect do not change.
+
+**All AI descriptions** pages through every description with an `[AI]` block in Immich (50 per page, every API key's library), with an optional word to search for; each entry links to Immich and can be tried with other settings. **Log** shows the latest 500 log lines (the `RUST_LOG` lines; console-only progress output is not included).
+
+Set `IMMICH_ANALYZE_SETTINGS_FILE` (for example `/data/settings.json` on a mounted volume) to keep them across restarts: the file then takes precedence over the environment until "Back to defaults" deletes it.
+
+```yaml
+    environment:
+      - IMMICH_ANALYZE_STATUS_PORT=8090
+      - IMMICH_ANALYZE_STATUS_BIND=0.0.0.0
+    ports:
+      - "8090:8090"
+```
+
+Set `IMMICH_ANALYZE_STATUS_PASSWORD` to protect the page with a password (HTTP Basic authentication, user `admin` unless `IMMICH_ANALYZE_STATUS_USER` says otherwise; `curl -u admin:password` works for `/api/*`). Without a password the page shows thumbnails and descriptions of your library and lets anyone change the settings: only publish it on a trusted network, or put it behind your reverse proxy's authentication. Basic authentication sends the password in clear over plain HTTP; use HTTPS through a reverse proxy if the page is reachable from outside your network. The estimate counts assets that will be skipped (already described) as remaining, so it is pessimistic right after a restart.
 
 ### Enable Debug Logging
 ```bash

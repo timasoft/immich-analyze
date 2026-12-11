@@ -9,7 +9,7 @@ use immich_analyze::{
         BLOCKED_MARKER_PREFIX, OverwriteDecision, ProviderMessageClass, blocked_marker_text,
         build_final_description, check_overwrite_policy, classify_provider_message, closest_name,
         default_headers, determine_locale, extract_blocked_reason, format_error_chain,
-        get_ai_block_pattern, image_bytes_to_png_base64, is_model_served,
+        get_ai_block_pattern, image_bytes_to_png_base64, is_model_served, remove_ai_blocks,
     },
 };
 use reqwest::{StatusCode, header::USER_AGENT};
@@ -471,4 +471,21 @@ async fn overwrite_policy_none_reports_lookup_failures() {
     .await;
 
     assert!(matches!(result, Err(AnalysisError::HttpClientError { .. })));
+}
+
+#[test]
+fn remove_ai_blocks_keeps_human_text() {
+    assert_eq!(remove_ai_blocks("[AI]\nA cat\n[/AI]"), "");
+    assert_eq!(
+        remove_ai_blocks("Holiday 2024\n\n[AI]\nA beach\n[/AI]"),
+        "Holiday 2024"
+    );
+    assert_eq!(
+        remove_ai_blocks("[AI]\nfirst\n[/AI] between [AI]\nsecond\n[/AI]"),
+        "between"
+    );
+    // An unterminated block (interrupted write) is removed up to the end.
+    assert_eq!(remove_ai_blocks("Note\n[AI]\ncut off"), "Note");
+    // `$` in the kept text is not a replacement reference.
+    assert_eq!(remove_ai_blocks("Price $1 [AI]x[/AI]"), "Price $1");
 }
