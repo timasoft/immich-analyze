@@ -10,6 +10,7 @@ keywords = ["immich", "ai", "image-analysis", "ollama", "photo-management"]
 categories = ["command-line-utilities", "multimedia::images"]
 
 [dependencies]
+axum = "0.8"
 base64 = "0.23"
 bytes = "1.12"
 chrono = "0.4.44"
@@ -28,6 +29,9 @@ thiserror = "2.0"
 tokio = { version = "1.52", features = ["rt-multi-thread", "signal", "macros"] }
 url = "2.5.8"
 uuid = { version = "1.23", features = ["serde"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [lints.clippy]
 cargo = { level = "warn", priority = -1 }

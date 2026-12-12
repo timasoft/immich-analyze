@@ -41,16 +41,35 @@ pub enum OverwritePolicy {
     MissingAi,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modes {
+    pub batch: bool,
+    pub monitor: bool,
+    pub api: bool,
+}
+
 #[derive(Parser, Debug, Clone)]
 #[command(author, version, about, long_about = None)]
 #[expect(clippy::struct_excessive_bools)]
 pub struct Args {
-    /// Enable API monitoring mode
+    /// Process existing assets in the library once
+    #[arg(short, long)]
+    pub batch: bool,
+    /// Monitor the Immich library for new assets
     #[arg(short, long)]
     pub monitor: bool,
-    /// Enable combined mode: process existing images then monitor for new ones
+    /// Run the on-demand HTTP API
     #[arg(short, long)]
+    pub api: bool,
+    /// Deprecated: equivalent to `--batch --monitor`
+    #[arg(short, long, hide = true, conflicts_with_all = ["batch", "monitor"])]
     pub combined: bool,
+    /// HTTP address for the on-demand API server
+    #[arg(long, env = "IMMICH_ANALYZE_API_BIND", default_value = "0.0.0.0:8080")]
+    pub api_bind: std::net::SocketAddr,
+    /// Bearer token required by POST /analyze (required with --api)
+    #[arg(long, env = "IMMICH_ANALYZE_API_TOKEN", hide_env_values = true)]
+    pub api_token: Option<String>,
     /// Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
     #[arg(short, long)]
     pub overwrite_existing: bool,
@@ -163,6 +182,15 @@ pub struct Args {
 }
 
 impl Args {
+    #[must_use]
+    pub const fn effective_modes(&self) -> Modes {
+        Modes {
+            batch: self.batch || self.combined || (!self.api && !self.monitor),
+            monitor: self.monitor || self.combined,
+            api: self.api,
+        }
+    }
+
     #[must_use]
     pub fn effective_overwrite_policy(&self) -> OverwritePolicy {
         match self.overwrite_policy {

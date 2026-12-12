@@ -95,18 +95,82 @@ fn mutually_exclusive_flags_are_rejected() {
 }
 
 #[test]
+fn mode_flags_are_independent_and_combinable() {
+    let args = parse(&["--api", "--api-token", "test-token", "--batch", "--monitor"]);
+    assert!(args.api);
+    assert!(args.batch);
+    assert!(args.monitor);
+    assert!(validate_args(&args).is_ok());
+}
+
+#[test]
+fn combined_conflicts_with_batch_and_monitor() {
+    assert!(try_parse(&["--combined"]).is_ok());
+    assert!(try_parse(&["--combined", "--batch"]).is_err());
+    assert!(try_parse(&["--combined", "--monitor"]).is_err());
+}
+
+#[test]
+fn effective_modes_resolve_the_default_and_combined_alias() {
+    let default = parse(&[]).effective_modes();
+    assert!(default.batch);
+    assert!(!default.monitor);
+    assert!(!default.api);
+
+    let monitor = parse(&["--monitor"]).effective_modes();
+    assert!(!monitor.batch);
+    assert!(monitor.monitor);
+    assert!(!monitor.api);
+
+    let api = parse(&["--api", "--api-token", "test-token"]).effective_modes();
+    assert!(!api.batch);
+    assert!(!api.monitor);
+    assert!(api.api);
+
+    let api_with_monitor =
+        parse(&["--api", "--api-token", "test-token", "--monitor"]).effective_modes();
+    assert!(!api_with_monitor.batch);
+    assert!(api_with_monitor.monitor);
+    assert!(api_with_monitor.api);
+
+    let combined = parse(&["--combined"]).effective_modes();
+    assert!(combined.batch);
+    assert!(combined.monitor);
+    assert!(!combined.api);
+
+    let all =
+        parse(&["--api", "--api-token", "test-token", "--batch", "--monitor"]).effective_modes();
+    assert!(all.batch);
+    assert!(all.monitor);
+    assert!(all.api);
+}
+
+#[test]
+fn api_mode_requires_a_token_and_nonzero_concurrency() {
+    assert!(validate_args(&parse(&["--api", "--api-token", ""])).is_err());
+    assert!(
+        validate_args(&parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--max-concurrent",
+            "0",
+        ]))
+        .is_err()
+    );
+    assert!(validate_args(&parse(&["--api", "--api-token", "test-token"])).is_ok());
+    assert!(try_parse(&["--api-bind", "not-an-address"]).is_err());
+}
+
+#[test]
 fn unknown_enum_values_are_rejected() {
     assert!(try_parse(&["--interface", "not-an-interface"]).is_err());
     assert!(try_parse(&["--overwrite-policy", "sometimes"]).is_err());
 }
 
 #[test]
-fn validation_rejects_combined_with_monitor() {
-    let args = parse(&["--combined", "--monitor"]);
-
-    let error = validate_args(&args).expect_err("combined and monitor cannot be combined");
-
-    assert_eq!(error.to_string(), "incompatible flags");
+fn validation_accepts_batch_and_monitor_together() {
+    assert!(validate_args(&parse(&["--batch", "--monitor"])).is_ok());
 }
 
 #[test]

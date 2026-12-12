@@ -60,9 +60,6 @@ main.asset_already_described:
 main.images_to_process:
   en: " Images to process: %{count}"
   ru: " Изображений для обработки: %{count}"
-main.combined_mode_activated:
-  en: " Combined mode activated: processing existing images then monitoring for new ones"
-  ru: " Активирован комбинированный режим: обработка существующих изображений, затем мониторинг новых"
 main.asset_descriptions_updated:
   en: " All updates completed"
   ru: " Все обновления завершены"
@@ -72,12 +69,10 @@ main.immich_api_connected:
 main.processing_existing_images:
   en: " Processing existing images..."
   ru: " Обработка существующих изображений..."
-main.batch_mode_completed:
-  en: " Batch mode completed successfully"
-  ru: " Batch режим успешно завершен"
-main.monitor_mode_started_in_background:
-  en: " Monitor mode started in background"
-  ru: " Режим мониторинга запущен в фоновом режиме"
+
+main.batch_interrupted:
+  en: " Batch processing interrupted"
+  ru: " Batch обработка прервана"
 
 # Progress
 progress.processing:
@@ -211,21 +206,18 @@ error.json_parsing_with_details_for_asset:
 error.critical_processing_error:
   en: " Critical processing error for %{asset_id}"
   ru: " Критическая ошибка обработки %{asset_id}"
-error.incompatible_flags:
-  en: " Incompatible command line flags detected"
-  ru: " Обнаружены несовместимые флаги командной строки"
-error.combined_monitor_conflict:
-  en: "  Combined mode (-c) and monitoring mode (-m) cannot be used simultaneously"
-  ru: "  Комбинированный режим (-c) и режим мониторинга (-m) не могут использоваться одновременно"
-error.use_combined_or_monitor:
-  en: "  Choose either combined mode (-c) OR monitoring mode (-m), but not both"
-  ru: "  Выберите либо комбинированный режим (-c), ЛИБО режим мониторинга (-m), но не оба сразу"
 error.batch_mode_failed:
   en: " Batch mode failed: %{error}"
   ru: " Batch режим завершился с ошибкой: %{error}"
+error.api_mode_failed:
+  en: " API mode failed: %{error}"
+  ru: " Режим API завершился с ошибкой: %{error}"
 error.no_hosts_configured:
   en: " No AI service hosts are configured"
   ru: " Не настроены ИИ сервисы (хосты)"
+warning.combined_deprecated:
+  en: "WARNING: --combined is deprecated; use --batch --monitor instead"
+  ru: "ВНИМАНИЕ: флаг --combined устарел; используйте --batch --monitor"
 warning.disable_ai_wrapper_missing_ai:
   en: " --disable-ai-wrapper with --overwrite-policy missing-ai will re-analyze every asset (no [AI] tag to detect)"
   ru: " --disable-ai-wrapper с --overwrite-policy missing-ai будет каждый раз переанализировать все ассеты (нет тега [AI] для обнаружения)"

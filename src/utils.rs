@@ -290,24 +290,52 @@ pub fn determine_locale(
     "en".to_owned()
 }
 
-/// Validates argument combinations, reporting conflicts to the user.
+/// Resolves on SIGINT or SIGTERM, so shutdown also works under `docker stop`.
+///
+/// # Panics
+/// Panics if the SIGTERM handler cannot be installed.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _: Result<(), std::io::Error> = tokio::signal::ctrl_c().await;
+    };
+
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Failed to set up SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}
+
+/// Validates argument combinations, reporting invalid settings to the user.
 ///
 /// # Errors
-/// Returns an error when `--combined` and `--monitor` are requested at the same time.
+/// Returns an error for API mode without a bearer token or with zero processing
+/// concurrency.
 pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
-    if args.combined && args.monitor {
-        eprintln!("{}", rust_i18n::t!("error.incompatible_flags"));
-        eprintln!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
-        eprintln!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
-        Err("incompatible flags".into())
-    } else {
-        if args.disable_ai_wrapper
-            && args.effective_overwrite_policy() == OverwritePolicy::MissingAi
-        {
-            println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
-        }
-        Ok(())
+    if args.api
+        && args
+            .api_token
+            .as_ref()
+            .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err("API mode requires IMMICH_ANALYZE_API_TOKEN or --api-token".into());
     }
+    if args.api && args.max_concurrent == 0 {
+        return Err("API mode requires --max-concurrent greater than zero".into());
+    }
+    if args.combined {
+        eprintln!("{}", rust_i18n::t!("warning.combined_deprecated"));
+    }
+    if args.disable_ai_wrapper && args.effective_overwrite_policy() == OverwritePolicy::MissingAi {
+        println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+    }
+    Ok(())
 }
 
 /// Format the full error chain (including `source()`) so that serde field names
