@@ -18,26 +18,51 @@ fi
 # Build safe arguments array
 args=()
 
-# Add mode
-MODE="${IMMICH_ANALYZE_MODE:-combined}"
-case "$MODE" in
-    api)
-        args+=("--api")
-        ;;
-    monitor)
-        args+=("--monitor")
-        ;;
-    combined)
-        args+=("--combined")
-        ;;
-    batch)
-        # No mode flag needed — batch is the default
-        ;;
-    *)
-        echo "ERROR: IMMICH_ANALYZE_MODE must be one of: api, monitor, combined, batch (got: $MODE)"
-        exit 1
-        ;;
-esac
+# Add mode (comma-separated combination of api, batch, and monitor).
+# Strip whitespace first so an empty or whitespace-only value falls back to the default.
+MODE="${IMMICH_ANALYZE_MODE//[[:space:]]/}"
+MODE="${MODE:-batch,monitor}"
+want_api=0
+want_batch=0
+want_monitor=0
+combined_deprecated=0
+IFS=',' read -ra modes <<< "$MODE"
+for mode in "${modes[@]}"; do
+    case "$mode" in
+        api)
+            want_api=1
+            ;;
+        batch)
+            want_batch=1
+            ;;
+        monitor)
+            want_monitor=1
+            ;;
+        combined)
+            combined_deprecated=1
+            want_batch=1
+            want_monitor=1
+            ;;
+        *)
+            echo "ERROR: IMMICH_ANALYZE_MODE must be a comma-separated combination of: api, batch, monitor, combined (deprecated alias for batch + monitor); got: $MODE" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ "$combined_deprecated" -eq 1 ]; then
+    echo "WARNING: IMMICH_ANALYZE_MODE=combined is deprecated; use IMMICH_ANALYZE_MODE=batch,monitor instead" >&2
+fi
+
+if [ "$want_api" -eq 1 ]; then
+    args+=("--api")
+fi
+if [ "$want_batch" -eq 1 ]; then
+    args+=("--batch")
+fi
+if [ "$want_monitor" -eq 1 ]; then
+    args+=("--monitor")
+fi
 
 # Add optional configuration safely
 if [ -n "$IMMICH_ANALYZE_INTERFACE" ]; then

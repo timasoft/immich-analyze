@@ -11,7 +11,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 ## Features
 
 - AI-powered image analysis using Ollama, llama.cpp server, or OpenRouter with vision-capable models
-- Multiple operation modes: on-demand HTTP API, batch processing, API monitoring, or combined mode
+- Multiple operation modes: on-demand HTTP API ([details](docs/api-mode.md)), batch processing, API monitoring, or any combination of these
 - Multi-host support with automatic failover for AI service endpoints
 - Immich API integration
 - Concurrent processing with configurable parallelism
@@ -23,86 +23,6 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
 - Startup model existence check against the configured AI hosts (skippable via `--no-preflight-model-check` / `IMMICH_ANALYZE_PREFLIGHT_MODEL_CHECK=false`). When enabled, any host that does not serve the configured model is blacklisted for the current run and will not be used until the app is restarted; a missing model on *all* hosts aborts startup
-
-## On-demand API mode
-
-Set `IMMICH_ANALYZE_MODE=api` in Docker, or run the binary with `--api`.
-This mode **never scans the library or polls for new images**. It only processes
-asset IDs submitted to `POST /analyze`, using the normal thumbnail, AI analysis,
-overwrite policy and Immich description write-back pipeline. Startup still checks
-Immich/model availability using the existing settings.
-
-| Setting | Meaning | Default |
-| --- | --- | --- |
-| `IMMICH_ANALYZE_API_BIND` / `--api-bind` | API listen address | `0.0.0.0:8080` |
-| `IMMICH_ANALYZE_API_TOKEN` / `--api-token` | Required bearer token for analysis; separate from Immich and AI provider keys | none |
-
-Generate a token with `openssl rand -hex 32` and put it in your `.env` file as
-`IMMICH_ANALYZE_API_TOKEN=...`. Keep your existing Immich URL/key, model/provider
-settings and Docker networks. Add the following to your existing Compose service
-(a complete service example is available in [compose.api.yml](compose.api.yml)):
-
-```yaml
-services:
-  immich-analyze:
-    image: ghcr.io/timasoft/immich-analyze:main
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8080:8080"
-    environment:
-      IMMICH_ANALYZE_MODE: api
-      IMMICH_ANALYZE_API_TOKEN: ${IMMICH_ANALYZE_API_TOKEN:?Set an API bearer token}
-      # Retain your existing IMMICH_API_URL, IMMICH_API_KEY,
-      # IMMICH_ANALYZE_HOSTS, model/interface and other settings here.
-```
-
-Then run `docker compose up -d immich-analyze`.
-
-Submit one or more existing Immich assets (export the token into your shell before
-using this command; Compose's `.env` is not automatically exported):
-
-```bash
-curl --fail-with-body http://localhost:8080/analyze \
-  -H "Authorization: Bearer $IMMICH_ANALYZE_API_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"asset_ids":["550e8400-e29b-41d4-a716-446655440000"]}'
-```
-
-Alternatively, submit Immich photo/API links in `urls`, or combine both fields:
-
-```json
-{"urls":["https://immich.example.com/photos/550e8400-e29b-41d4-a716-446655440000"]}
-```
-
-Links must contain `/photos/<UUID>` or `/assets/<UUID>` in their path. They are
-parsed only for the asset ID; **no URL downloads occur**. Every image is fetched
-from your configured `IMMICH_API_URL`, so IDs must belong to that instance and be
-accessible to its configured API keys. Arbitrary image URLs and shared-album
-links without an asset ID are not supported.
-
-The call is synchronous and returns `{"results":[...]}` after processing finishes.
-Each result includes `asset_id`, `status` (`analyzed`, `skipped`, `blocked`, or
-`error`), and either `description` or `error`. HTTP 200 can contain individual
-asset failures; inspect the result statuses. Descriptions follow the existing
-overwrite policy: already-described assets are skipped by default. Use
-`IMMICH_ANALYZE_OVERWRITE_POLICY=missing-ai` and
-`IMMICH_ANALYZE_PRESERVE_HUMAN=true` to preserve human descriptions while adding
-AI blocks.
-
-Requests accept at most 100 references and a 64 KiB JSON body; duplicates within
-a request are processed once. Invalid payloads are rejected before processing
-begins. Only one batch runs at a time, with the usual `MAX_CONCURRENT` setting
-controlling concurrency within it. A concurrent request receives HTTP 429 and
-should be retried later. Missing/incorrect tokens receive HTTP 401. Use finite
-`IMMICH_ANALYZE_MAX_RETRIES` (for example `3`) for bounded AI retry cycles, and
-allow enough time in any client/reverse-proxy timeout for the batch to finish.
-There is no persistent job queue; interrupted requests can be resubmitted using
-the existing overwrite policy.
-
-`GET /health` on the API port needs no token. The existing Docker health check on
-port 3000 also remains healthy while API mode is intentionally idle. The sample
-publishes port 8080 only on localhost. Other containers on the same Docker network
-can call `http://immich-analyze:8080/analyze` with the bearer token.
 
 ## Prerequisites
 
@@ -194,9 +114,9 @@ docker-compose up -d immich-analyze
 
 If you're using Nix or NixOS, you can build and run the application directly:
 
-**API mode:**
+**Batch + monitor mode:**
 ```bash
-IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:timasoft/immich-analyze -- -c
+IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:timasoft/immich-analyze -- --batch --monitor
 ```
 
 ### From Source
@@ -213,9 +133,9 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 
 3. Run the application:
 
-   **API mode:**
+   **Batch + monitor mode:**
    ```bash
-   IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze -c
+   IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key immich-analyze --batch --monitor
    ```
 
 ## Configuration
@@ -245,7 +165,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `IMMICH_ANALYZE_MODE` | Operating mode: `api`, `monitor`, `combined`, or `batch` | `combined` |
+| `IMMICH_ANALYZE_MODE` | Comma-separated modes: `api`, `batch`, `monitor`; deprecated `combined` is an alias for `batch,monitor` | `batch,monitor` |
 | `IMMICH_ANALYZE_OVERWRITE_EXISTING` | If true, overwrite existing descriptions (alias for `--overwrite-policy all`) | `false` |
 | `IMMICH_ANALYZE_OVERWRITE_POLICY` | Overwrite policy: `none` (skip any with description), `all` (process everything), `missing-ai` (process only if no `[AI]...[/AI]` block). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING` | `none` |
 | `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, preserve human text outside `[AI]...[/AI]` blocks by only replacing the AI block. Incompatible with `--disable-ai-wrapper` | `false` |
@@ -276,16 +196,22 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 Usage: immich-analyze [OPTIONS]
 
 Options:
+  -b, --batch
+          Process existing assets in the library once
   -m, --monitor
-          Enable API monitoring mode
-  -c, --combined
-          Enable combined mode: process existing images then monitor for new ones
+          Monitor the Immich library for new assets
+  -a, --api
+          Run the on-demand HTTP API
+      --api-bind <API_BIND>
+          HTTP address for the on-demand API server [env: IMMICH_ANALYZE_API_BIND=] [default: 0.0.0.0:8080]
+      --api-token <API_TOKEN>
+          Bearer token required by POST /analyze (required with --api) [env: IMMICH_ANALYZE_API_TOKEN]
   -o, --overwrite-existing
           Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
   -O, --overwrite-policy <OVERWRITE_POLICY>
-          Overwrite policy [default: none]: none (skip any with description), all (process everything), missing-ai (process only if no [AI]...[/AI] block). Takes precedence over --overwrite-existing [possible values: none, all, missing-ai]
+          Overwrite policy [default: none]: none (skip any with description), all (process everything), missing-ai (process only if no `[AI]...[/AI]` block). Takes precedence over --overwrite-existing [possible values: none, all, missing-ai]
   -p, --preserve-human
-          When overwriting or adding, preserve human-entered text by only replacing the [AI]...[/AI] block
+          When overwriting or adding, preserve human-entered text by only replacing the `[AI]...[/AI]` block
       --immich-api-url <IMMICH_API_URL>
           Immich API base URL (required) [env: IMMICH_API_URL=]
       --immich-api-keys <IMMICH_API_KEYS>
@@ -323,7 +249,7 @@ Options:
       --enrich-prompt
           Enable prompt enrichment with asset metadata (date, location, camera info)
       --disable-ai-wrapper
-          Disable [AI]...[/AI] wrapper around AI-generated description
+          Disable `[AI]...[/AI]` wrapper around AI-generated description
       --no-final-output
           Disable final output with analysis results and statistics after batch processing
       --no-wait-for-immich
@@ -341,6 +267,10 @@ Options:
 ```
 
 > **Note**: `IMMICH_API_URL` and `IMMICH_API_KEY` are read from environment variables by clap - no need to pass them as command-line arguments. `IMMICH_API_KEY` supports multiple comma-separated keys for multi-user setups.
+
+> **Mode flags**: `--api`, `--batch`, and `--monitor` are independent and can be combined. `--batch --monitor` processes the existing library and keeps monitoring for new assets. The deprecated `--combined` alias is hidden and conflicts with both `--batch` and `--monitor`.
+
+> **Docker mode env**: `IMMICH_ANALYZE_MODE` accepts the same modes as a comma-separated combination, e.g. `api,monitor` or `batch,monitor`. The deprecated `combined` value remains functional and expands to `batch,monitor`, but logs a warning.
 
 ## Usage Examples
 
@@ -362,13 +292,13 @@ immich-analyze \
   --hosts "http://ollama-server:11434"
 ```
 
-**Combined Mode with API Access and llama.cpp**
+**Batch + Monitor Mode with API Access and llama.cpp**
 ```bash
 IMMICH_API_URL=http://immich:2283 \
 IMMICH_API_KEY=your_api_key \
 IMMICH_ANALYZE_API_KEY=your-llamacpp-api-key \
 immich-analyze \
-  --combined \
+  --batch --monitor \
   --interface llamacpp \
   --hosts "http://llamacpp-primary:8080,http://llamacpp-secondary:8080" \
   --api-poll-interval 30
@@ -421,7 +351,7 @@ IMMICH_API_URL=http://immich:2283 \
 IMMICH_API_KEY=your_api_key \
 RUST_LOG=debug \
 immich-analyze \
-  --combined \
+  --batch --monitor \
   --interface ollama \
   --hosts "http://ollama-server:11434"
 ```
@@ -448,11 +378,12 @@ ollama pull qwen3-vl:4b-thinking-q4_K_M
 
 ## Architecture
 
-The application integrates with your Immich instance by analyzing preview images and storing generated descriptions. It supports multiple operation modes:
+The application integrates with your Immich instance by analyzing preview images and storing generated descriptions. It supports three independent operation modes that can be combined:
 
-- **Batch Mode**: Process all existing images in your library
-- **Monitor Mode**: Automatically process new images as they're added to Immich
-- **Combined Mode**: Process existing images in background while simultaneously monitoring for new additions
+- **Batch Mode** (`--batch`): Process all existing images in your library once. This is also the default when no mode flags are supplied.
+- **Monitor Mode** (`--monitor`): Automatically process new images as they're added to Immich.
+- **API Mode** (`--api`): Process assets submitted to `POST /analyze` on demand.
+- **Combinations**: Pass any combination of the three flags. For example, `--batch --monitor` processes existing images in the background while monitoring for new additions, and `--api --batch --monitor` runs all three modes together. The deprecated hidden `--combined` flag is an alias for `--batch --monitor`.
 
 ### Immich API
 - Uses Immich REST API for all data operations
@@ -491,7 +422,7 @@ The API key used must have the following permissions enabled in the Immich admin
 ### Enable verbose logging
 Set the `RUST_LOG` environment variable to see detailed logs:
 ```bash
-RUST_LOG=debug immich-analyze --combined ...
+RUST_LOG=debug immich-analyze --batch --monitor ...
 ```
 
 ### Check AI service status

@@ -7,6 +7,7 @@ use crate::{
     host_manager::HostManager,
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
+    utils::shutdown_signal,
 };
 use axum::{
     Json, Router,
@@ -182,7 +183,7 @@ pub async fn run(
     hosts: Arc<HostManager>,
 ) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(args.api_bind).await?;
-    log::info!("API-only mode listening on {}", listener.local_addr()?);
+    log::info!("API server listening on {}", listener.local_addr()?);
     let state = Arc::new(ApiState {
         args,
         provider,
@@ -191,9 +192,7 @@ pub async fn run(
         processing: Mutex::new(()),
     });
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
-            let _: Result<(), std::io::Error> = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
 }
 

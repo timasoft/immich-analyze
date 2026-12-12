@@ -1,3 +1,4 @@
+# See docs/api-mode.md for setup and usage details.
 # Set these variables in .env or your shell. Retain your existing Docker
 # networks so this service can reach Immich and the model server.
 services:
