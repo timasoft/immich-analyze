@@ -141,6 +141,10 @@ if [[ "$IMMICH_ANALYZE_HEALTH_PORT" =~ ^[0-9]+$ ]]; then
     args+=("--health-port" "$IMMICH_ANALYZE_HEALTH_PORT")
 fi
 
+if [[ "$IMMICH_ANALYZE_API_MAX_ASSETS" =~ ^[0-9]+$ ]]; then
+    args+=("--api-max-assets" "$IMMICH_ANALYZE_API_MAX_ASSETS")
+fi
+
 if [[ "$IMMICH_ANALYZE_API_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
     args+=("--api-poll-interval" "$IMMICH_ANALYZE_API_POLL_INTERVAL")
 fi

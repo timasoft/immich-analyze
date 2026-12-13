@@ -22,8 +22,6 @@ use std::{collections::HashSet, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const MAX_ASSETS: usize = 100;
-
 struct ApiState {
     args: Args,
     provider: Arc<ApiProvider>,
@@ -60,9 +58,12 @@ fn error(status: StatusCode, message: &str) -> ApiError {
 }
 
 impl AnalyzeRequest {
-    fn into_assets(self) -> Result<Vec<AssetRef>, ApiError> {
-        if self.asset_ids.len().saturating_add(self.urls.len()) > MAX_ASSETS {
-            return Err(error(StatusCode::BAD_REQUEST, "Submit at most 100 assets"));
+    fn into_assets(self, max_assets: usize) -> Result<Vec<AssetRef>, ApiError> {
+        if self.asset_ids.len().saturating_add(self.urls.len()) > max_assets {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                &format!("Submit at most {max_assets} assets"),
+            ));
         }
         let mut ids = self.asset_ids;
         for link in self.urls {
@@ -117,7 +118,7 @@ async fn analyze(
     State(state): State<Arc<ApiState>>,
     Json(request): Json<AnalyzeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let assets = request.into_assets()?;
+    let assets = request.into_assets(state.args.api_max_assets)?;
     let _guard = state.processing.try_lock().map_err(|_| {
         error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -206,16 +207,17 @@ mod tests {
 
     const ID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
-    fn state(base: &str) -> Arc<ApiState> {
-        let args = Args::try_parse_from([
+    fn state(base: &str, extra_args: &[&str]) -> Arc<ApiState> {
+        let mut cli = vec![
             "immich-analyze",
             "--api",
             "--api-token",
             "test-token",
             "--max-retries",
             "1",
-        ])
-        .expect("test arguments");
+        ];
+        cli.extend(extra_args);
+        let args = Args::try_parse_from(cli).expect("test arguments");
         let hosts = Arc::new(HostManager::new(
             vec![base.to_owned()],
             args.interface,
@@ -260,10 +262,10 @@ mod tests {
             "urls": [format!("https://photos.example.com/albums/other/photos/{ID}?foo=bar")],
         }))
         .expect("request");
-        let assets = request.into_assets().expect("valid asset references");
+        let assets = request.into_assets(100).expect("valid asset references");
         assert_eq!(assets.len(), 1);
         assert_eq!(assets.first().expect("asset").id.to_string(), ID);
-        assert!(AnalyzeRequest::default().into_assets().is_err());
+        assert!(AnalyzeRequest::default().into_assets(100).is_err());
         assert!(asset_id_from_url("https://example.com/image.jpg").is_none());
         assert!(asset_id_from_url(&format!("file:///photos/{ID}")).is_none());
         assert!(asset_id_from_url("https://example.com/photos/not-a-uuid").is_none());
@@ -279,7 +281,15 @@ mod tests {
                 asset_ids: vec![Uuid::parse_str(ID).expect("id"); 101],
                 urls: vec![],
             }
-            .into_assets()
+            .into_assets(100)
+            .is_err()
+        );
+        assert!(
+            AnalyzeRequest {
+                asset_ids: vec![Uuid::parse_str(ID).expect("id"), Uuid::nil()],
+                urls: vec![],
+            }
+            .into_assets(1)
             .is_err()
         );
     }
@@ -288,7 +298,7 @@ mod tests {
     async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
         // No server listens here: auth, health, validation and backpressure must
         // all work without making an outbound request.
-        let state = state("http://127.0.0.1:1");
+        let state = state("http://127.0.0.1:1", &[]);
         let app = router(Arc::clone(&state));
         let body = serde_json::json!({"asset_ids": [ID]});
         for token in [None, Some("Bearer wrong")] {
@@ -322,6 +332,18 @@ mod tests {
             submit(app, body, Some("Bearer test-token")).await.status(),
             StatusCode::TOO_MANY_REQUESTS
         );
+    }
+
+    #[tokio::test]
+    async fn configured_max_assets_limit_is_enforced() {
+        let app = router(state("http://127.0.0.1:1", &["--api-max-assets", "1"]));
+        let response = submit(
+            app,
+            serde_json::json!({"asset_ids": [ID, "00000000-0000-0000-0000-000000000000"]}),
+            Some("Bearer test-token"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -392,7 +414,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, mock).await.expect("mock server");
         });
-        let app = router(state(&base));
+        let app = router(state(&base, &[]));
         let response = submit(
             app.clone(),
             serde_json::json!({

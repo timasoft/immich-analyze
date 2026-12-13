@@ -163,6 +163,23 @@ fn api_mode_requires_a_token_and_nonzero_concurrency() {
 }
 
 #[test]
+fn api_max_assets_defaults_to_100_and_is_overridable() {
+    assert_eq!(parse(&[]).api_max_assets, 100);
+    assert_eq!(
+        parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--api-max-assets",
+            "5"
+        ])
+        .api_max_assets,
+        5
+    );
+    assert!(try_parse(&["--api-max-assets", "not-a-number"]).is_err());
+}
+
+#[test]
 fn unknown_enum_values_are_rejected() {
     assert!(try_parse(&["--interface", "not-an-interface"]).is_err());
     assert!(try_parse(&["--overwrite-policy", "sometimes"]).is_err());

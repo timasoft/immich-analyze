@@ -70,6 +70,9 @@ pub struct Args {
     /// Bearer token required by POST /analyze (required with --api)
     #[arg(long, env = "IMMICH_ANALYZE_API_TOKEN", hide_env_values = true)]
     pub api_token: Option<String>,
+    /// Maximum number of asset references accepted per API request
+    #[arg(long, default_value_t = 100)]
+    pub api_max_assets: usize,
     /// Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
     #[arg(short, long)]
     pub overwrite_existing: bool,

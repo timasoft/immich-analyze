@@ -2,12 +2,7 @@
 
 Set `IMMICH_ANALYZE_MODE=api` in Docker, or run the binary with `--api`. On its own, this mode **never scans the library or polls for new images**. It only processes asset IDs submitted to `POST /analyze`, using the normal thumbnail, AI analysis, overwrite policy and Immich description write-back pipeline. It can be combined with `--batch` and/or `--monitor` to run those modes alongside the HTTP server. Startup still checks Immich/model availability using the existing settings.
 
-## Configuration
-
-| Setting | Meaning | Default |
-| --- | --- | --- |
-| `IMMICH_ANALYZE_API_BIND` / `--api-bind` | API listen address | `0.0.0.0:8080` |
-| `IMMICH_ANALYZE_API_TOKEN` / `--api-token` | Required bearer token for analysis; separate from Immich and AI provider keys | none |
+## Bearer token
 
 Generate a token with `openssl rand -hex 32` and put it in your `.env` file as `IMMICH_ANALYZE_API_TOKEN=...`. Keep your existing Immich URL/key, model/provider settings and Docker networks.
 
@@ -58,7 +53,7 @@ Descriptions follow the existing overwrite policy: already-described assets are 
 
 ## Limits and behavior
 
-Requests accept at most 100 references and a 64 KiB JSON body; duplicates within a request are processed once. Invalid payloads are rejected before processing begins.
+Requests accept at most `IMMICH_ANALYZE_API_MAX_ASSETS` references (default 100) and a 64 KiB JSON body; duplicates within a request are processed once. Invalid payloads are rejected before processing begins.
 
 Combining modes does not coordinate work between pipelines. Each pipeline tracks its own in-flight assets; batch and API each apply `MAX_CONCURRENT` independently, and monitor has no equivalent cap. An asset submitted through the API while batch or monitor is processing it can therefore be analyzed and written twice, and running multiple modes can push AI concurrency above a single mode's limit. Only combine modes when that overlap is acceptable, or route work through a single mode.
 
