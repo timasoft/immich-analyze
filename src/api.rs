@@ -272,7 +272,11 @@ pub async fn run(
     log::info!("API server listening on {}", listener.local_addr()?);
     health::mark_api_ready();
     let state = Arc::new(State::new(args, provider, locale, hosts));
-    axum::serve(listener, router(state))
+    let result = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown_signal())
-        .await
+        .await;
+    if result.is_err() {
+        health::mark_api_not_ready();
+    }
+    result
 }

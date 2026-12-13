@@ -34,6 +34,14 @@ pub fn mark_api_ready() {
     API_READY.store(true, Ordering::Relaxed);
 }
 
+/// Mark the on-demand API listener as not ready.
+///
+/// Called when the API server stops unexpectedly so the health check no longer
+/// reports `200 OK` for a listener that is not serving requests.
+pub fn mark_api_not_ready() {
+    API_READY.store(false, Ordering::Relaxed);
+}
+
 /// Start a lightweight health check HTTP server.
 ///
 /// Responds with:
