@@ -53,7 +53,7 @@ Descriptions follow the existing overwrite policy: already-described assets are 
 
 ## Limits and behavior
 
-Requests accept at most `IMMICH_ANALYZE_API_MAX_ASSETS` references (default 100) and a JSON body of at most `IMMICH_ANALYZE_API_MAX_BODY_SIZE` bytes (default 65536, i.e. 64 KiB); either limit is disabled when set to 0. Duplicates within a request are processed once. Invalid payloads are rejected before processing begins.
+Requests accept at most `--api-max-assets` references (default 100; `IMMICH_ANALYZE_API_MAX_ASSETS` with Docker) and a JSON body of at most `--api-max-body-size` bytes (default 65536, i.e. 64 KiB; `IMMICH_ANALYZE_API_MAX_BODY_SIZE` with Docker); either limit is disabled when set to 0. Duplicates within a request are processed once. Invalid payloads are rejected before processing begins.
 
 Combining modes does not coordinate work between pipelines. Each pipeline tracks its own in-flight assets; batch and API each apply `MAX_CONCURRENT` independently, and monitor has no equivalent cap. An asset submitted through the API while batch or monitor is processing it can therefore be analyzed and written twice, and running multiple modes can push AI concurrency above a single mode's limit. Only combine modes when that overlap is acceptable, or route work through a single mode.
 
@@ -65,6 +65,6 @@ On SIGINT/SIGTERM the API server stops accepting requests and finishes in-flight
 
 ## Health checks
 
-`GET /health` on the API port needs no token. The existing Docker health check on port 3000 also remains healthy while API mode is intentionally idle.
+`GET /health` on the API port needs no token. The existing Docker health check on port 3000 becomes healthy once the API listener is bound and stays healthy while API mode is intentionally idle.
 
 The sample publishes port 8080 only on localhost. Other containers on the same Docker network can call `http://immich-analyze:8080/analyze` with the bearer token.
