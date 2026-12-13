@@ -66,6 +66,30 @@ async fn submit(app: Router, body: serde_json::Value, token: Option<&str>) -> Re
         .expect("response")
 }
 
+async fn submit_raw(app: Router, body: &str, content_type: Option<&str>) -> Response {
+    let mut request = Request::post("/analyze").header(header::AUTHORIZATION, "Bearer test-token");
+    if let Some(value) = content_type {
+        request = request.header(header::CONTENT_TYPE, value);
+    }
+    app.oneshot(request.body(Body::from(body.to_owned())).expect("request"))
+        .await
+        .expect("response")
+}
+
+async fn assert_json_error(response: Response) {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("error response is JSON");
+    assert!(
+        body.get("error")
+            .and_then(serde_json::Value::as_str)
+            .is_some(),
+        "{status}: {body}"
+    );
+}
+
 #[test]
 fn links_and_ids_are_deduplicated_and_invalid_inputs_rejected() {
     let request: AnalyzeRequest = serde_json::from_value(serde_json::json!({
@@ -123,6 +147,7 @@ async fn zero_body_size_disables_the_body_limit() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_json_error(response).await;
     let unlimited = state("http://127.0.0.1:1", &["--api-max-body-size", "0"]);
     let response = submit(
         router(Arc::clone(&unlimited)),
@@ -133,6 +158,23 @@ async fn zero_body_size_disables_the_body_limit() {
     // The oversized body passes the disabled limit and is fully read; it is then
     // rejected by JSON deserialization because of the unknown "padding" field.
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_json_error(response).await;
+}
+
+#[tokio::test]
+async fn extractor_rejections_use_the_json_error_envelope() {
+    let app = router(state("http://127.0.0.1:1", &[]));
+    let response = submit_raw(app.clone(), "{not json", Some("application/json")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_json_error(response).await;
+
+    let response = submit_raw(app.clone(), r#"{"asset_ids":[]}"#, None).await;
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_json_error(response).await;
+
+    let response = submit_raw(app, r#"{"assets":[]}"#, Some("application/json")).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_json_error(response).await;
 }
 
 #[tokio::test]
@@ -156,10 +198,14 @@ async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
         );
     }
     let malformed = submit(app.clone(), body.clone(), Some("Basic dGVzdA==")).await;
-    let bytes = axum::body::to_bytes(malformed.into_body(), 1024)
-        .await
-        .expect("body");
-    assert!(bytes.starts_with(b"{\"error\":"), "{bytes:?}");
+    assert_eq!(
+        malformed
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer")
+    );
+    assert_json_error(malformed).await;
     assert_eq!(
         submit(
             app.clone(),
@@ -207,6 +253,7 @@ async fn configured_max_assets_limit_is_enforced() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_json_error(response).await;
 }
 
 #[tokio::test]
@@ -219,6 +266,7 @@ async fn configured_body_size_limit_is_enforced() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_json_error(response).await;
 }
 
 #[tokio::test]

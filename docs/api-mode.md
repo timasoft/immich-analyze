@@ -47,7 +47,7 @@ Links must contain `/photos/<UUID>` or `/assets/<UUID>` in their path. They are 
 
 ## Response
 
-The call is synchronous and returns `{"results":[...]}` after processing finishes. Each result includes `asset_id`, `status` (`analyzed`, `skipped`, `blocked`, or `error`), and either `description` or `error`. HTTP 200 can contain individual asset failures; inspect the result statuses.
+The call is synchronous and returns `{"results":[...]}` after processing finishes. Each result includes `asset_id`, `status` (`analyzed`, `skipped`, `blocked`, or `error`), and either `description` or `error`. HTTP 200 can contain individual asset failures; inspect the result statuses. Malformed, oversized, or otherwise invalid requests return the same `{"error":"..."}` shape, and unauthenticated requests receive `401` with `WWW-Authenticate: Bearer`.
 
 Descriptions follow the existing overwrite policy: already-described assets are skipped by default. Use `IMMICH_ANALYZE_OVERWRITE_POLICY=missing-ai` and `IMMICH_ANALYZE_PRESERVE_HUMAN=true` to preserve human descriptions while adding AI blocks.
 

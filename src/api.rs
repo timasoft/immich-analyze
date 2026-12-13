@@ -12,8 +12,8 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State as AxumState},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, State as AxumState, rejection::JsonRejection},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse as _, Response},
     routing::{get, post},
@@ -175,7 +175,12 @@ async fn authorize(
             request.method(),
             request.uri().path()
         );
-        return error(StatusCode::UNAUTHORIZED, "Valid Bearer token required").into_response();
+        let mut response =
+            error(StatusCode::UNAUTHORIZED, "Valid Bearer token required").into_response();
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        return response;
     }
     next.run(request).await
 }
@@ -189,8 +194,10 @@ fn token_matches(expected: &str, supplied: &str) -> bool {
 
 async fn analyze(
     AxumState(state): AxumState<Arc<State>>,
-    Json(request): Json<AnalyzeRequest>,
+    payload: Result<Json<AnalyzeRequest>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let Json(request) =
+        payload.map_err(|rejection| error(rejection.status(), &rejection.body_text()))?;
     let assets = request.into_assets(state.args.api_max_assets)?;
     let _guard = state.processing.try_lock().map_err(|_| {
         error(
