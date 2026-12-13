@@ -163,6 +163,16 @@ fn api_mode_requires_a_token_and_nonzero_concurrency() {
 }
 
 #[test]
+fn smart_search_poll_interval_defaults_to_60_and_is_overridable() {
+    assert_eq!(parse(&[]).smart_search_poll_interval, 60);
+    assert_eq!(
+        parse(&["--smart-search-poll-interval", "15"]).smart_search_poll_interval,
+        15
+    );
+    assert!(try_parse(&["--smart-search-poll-interval", "not-a-number"]).is_err());
+}
+
+#[test]
 fn api_max_assets_defaults_to_100_and_is_overridable() {
     assert_eq!(parse(&[]).api_max_assets, 100);
     assert_eq!(

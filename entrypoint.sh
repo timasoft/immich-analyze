@@ -157,6 +157,10 @@ if [[ "$IMMICH_ANALYZE_API_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
     args+=("--api-poll-interval" "$IMMICH_ANALYZE_API_POLL_INTERVAL")
 fi
 
+if [[ "$IMMICH_ANALYZE_SMART_SEARCH_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
+    args+=("--smart-search-poll-interval" "$IMMICH_ANALYZE_SMART_SEARCH_POLL_INTERVAL")
+fi
+
 if [[ "$IMMICH_ANALYZE_MAX_RETRIES" =~ ^[0-9]+$ ]]; then
     args+=("--max-retries" "$IMMICH_ANALYZE_MAX_RETRIES")
 fi

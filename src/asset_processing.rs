@@ -17,13 +17,10 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-/// Seconds between Smart Search status checks while the queue is busy.
-const SMART_SEARCH_POLL_SECONDS: u64 = 60;
-
 /// Blocks until Immich's Smart Search queue is idle.
 ///
 /// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
-async fn wait_for_smart_search_idle(provider: &ApiProvider) {
+async fn wait_for_smart_search_idle(provider: &ApiProvider, poll_interval_secs: u64) {
     loop {
         match provider.smart_search_idle().await {
             Ok(true) => return,
@@ -34,7 +31,7 @@ async fn wait_for_smart_search_idle(provider: &ApiProvider) {
             ),
         }
         mark_activity();
-        tokio::time::sleep(Duration::from_secs(SMART_SEARCH_POLL_SECONDS)).await;
+        tokio::time::sleep(Duration::from_secs(poll_interval_secs)).await;
     }
 }
 
@@ -126,7 +123,8 @@ pub async fn process_assets_concurrently(
             rust_i18n::set_locale(&lang);
             mark_activity();
             if args.wait_for_smart_search {
-                wait_for_smart_search_idle(immich_api_provider).await;
+                wait_for_smart_search_idle(immich_api_provider, args.smart_search_poll_interval)
+                    .await;
             }
             let thumbnail_data = match immich_api_provider
                 .clone()
