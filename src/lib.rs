@@ -18,6 +18,7 @@
 //! All modules are public so the individual pieces can be reused, but treat everything below the
 //! entry points as internal: those APIs may change in any release without a major version bump.
 
+pub mod api;
 pub mod args;
 pub mod asset_processing;
 pub mod config;

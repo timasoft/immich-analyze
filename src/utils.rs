@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use log::{debug, warn};
-use regex::Regex;
+use regex::{NoExpand, Regex};
 use reqwest::{
     StatusCode,
     header::{HeaderMap, HeaderValue, USER_AGENT},
@@ -243,8 +243,10 @@ pub async fn build_final_description(
 
     let re = get_ai_block_pattern();
     if re.is_match(&existing) {
+        // NoExpand: the model's text may contain `$` (prices, tickers), which `replace`
+        // would otherwise expand as capture-group references.
         Ok(re
-            .replace(&existing, format!("\n{ai_wrapped}\n"))
+            .replace(&existing, NoExpand(&format!("\n{ai_wrapped}\n")))
             .trim()
             .to_owned())
     } else {
@@ -288,24 +290,54 @@ pub fn determine_locale(
     "en".to_owned()
 }
 
-/// Validates argument combinations, reporting conflicts to the user.
+/// Resolves on SIGINT or SIGTERM, so shutdown also works under `docker stop`.
+///
+/// # Panics
+/// Panics if the SIGTERM handler cannot be installed.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _: Result<(), std::io::Error> = tokio::signal::ctrl_c().await;
+    };
+
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Failed to set up SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}
+
+/// Validates argument combinations, reporting invalid settings to the user.
 ///
 /// # Errors
-/// Returns an error when `--combined` and `--monitor` are requested at the same time.
+/// Returns an error for API mode without a bearer token or with zero processing
+/// concurrency.
 pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
-    if args.combined && args.monitor {
-        eprintln!("{}", rust_i18n::t!("error.incompatible_flags"));
-        eprintln!("{}", rust_i18n::t!("error.combined_monitor_conflict"));
-        eprintln!("{}", rust_i18n::t!("error.use_combined_or_monitor"));
-        Err("incompatible flags".into())
-    } else {
-        if args.disable_ai_wrapper
-            && args.effective_overwrite_policy() == OverwritePolicy::MissingAi
-        {
-            println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
-        }
-        Ok(())
+    if args.api
+        && args
+            .api_token
+            .as_ref()
+            .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err(rust_i18n::t!("error.api_token_required").to_string().into());
     }
+    if args.api && args.max_concurrent == 0 {
+        return Err(rust_i18n::t!("error.api_concurrency_zero")
+            .to_string()
+            .into());
+    }
+    if args.combined {
+        eprintln!("{}", rust_i18n::t!("warning.combined_deprecated"));
+    }
+    if args.disable_ai_wrapper && args.effective_overwrite_policy() == OverwritePolicy::MissingAi {
+        println!("{}", rust_i18n::t!("warning.disable_ai_wrapper_missing_ai"));
+    }
+    Ok(())
 }
 
 /// Format the full error chain (including `source()`) so that serde field names
