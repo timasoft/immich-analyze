@@ -70,10 +70,19 @@ pub struct AnalyzeRequest {
     pub urls: Vec<String>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AssetStatus {
+    Analyzed,
+    Skipped,
+    Blocked,
+    Error,
+}
+
 #[derive(Serialize)]
 struct AssetResult {
     asset_id: String,
-    status: &'static str,
+    status: AssetStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,16 +186,16 @@ async fn analyze(
     .map(|(asset_id, result)| match result {
         Ok(analysis) => AssetResult {
             asset_id,
-            status: "analyzed",
+            status: AssetStatus::Analyzed,
             description: Some(analysis.description),
             error: None,
         },
         Err(err) => AssetResult {
             asset_id,
             status: match &err {
-                AnalysisError::AlreadyProcessed { .. } => "skipped",
-                AnalysisError::PermanentlyRejected { .. } => "blocked",
-                _ => "error",
+                AnalysisError::AlreadyProcessed { .. } => AssetStatus::Skipped,
+                AnalysisError::PermanentlyRejected { .. } => AssetStatus::Blocked,
+                _ => AssetStatus::Error,
             },
             description: None,
             error: Some(err.user_message()),
