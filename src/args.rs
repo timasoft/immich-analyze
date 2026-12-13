@@ -73,6 +73,9 @@ pub struct Args {
     /// Maximum number of asset references accepted per API request
     #[arg(long, default_value_t = 100)]
     pub api_max_assets: usize,
+    /// Maximum size in bytes of the JSON request body accepted by the API
+    #[arg(long, default_value_t = 64 * 1024)]
+    pub api_max_body_size: usize,
     /// Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
     #[arg(short, long)]
     pub overwrite_existing: bool,

@@ -145,6 +145,10 @@ if [[ "$IMMICH_ANALYZE_API_MAX_ASSETS" =~ ^[0-9]+$ ]]; then
     args+=("--api-max-assets" "$IMMICH_ANALYZE_API_MAX_ASSETS")
 fi
 
+if [[ "$IMMICH_ANALYZE_API_MAX_BODY_SIZE" =~ ^[0-9]+$ ]]; then
+    args+=("--api-max-body-size" "$IMMICH_ANALYZE_API_MAX_BODY_SIZE")
+fi
+
 if [[ "$IMMICH_ANALYZE_API_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
     args+=("--api-poll-interval" "$IMMICH_ANALYZE_API_POLL_INTERVAL")
 fi

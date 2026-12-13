@@ -241,7 +241,7 @@ pub fn router(state: Arc<State>) -> Router {
             authorize,
         ))
         .route("/health", get(|| async { "OK" }))
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(DefaultBodyLimit::max(state.args.api_max_body_size))
         .with_state(state)
 }
 

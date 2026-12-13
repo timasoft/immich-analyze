@@ -180,6 +180,23 @@ fn api_max_assets_defaults_to_100_and_is_overridable() {
 }
 
 #[test]
+fn api_max_body_size_defaults_to_64_kib_and_is_overridable() {
+    assert_eq!(parse(&[]).api_max_body_size, 64 * 1024);
+    assert_eq!(
+        parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--api-max-body-size",
+            "128"
+        ])
+        .api_max_body_size,
+        128
+    );
+    assert!(try_parse(&["--api-max-body-size", "not-a-number"]).is_err());
+}
+
+#[test]
 fn unknown_enum_values_are_rejected() {
     assert!(try_parse(&["--interface", "not-an-interface"]).is_err());
     assert!(try_parse(&["--overwrite-policy", "sometimes"]).is_err());

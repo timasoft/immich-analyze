@@ -178,6 +178,18 @@ async fn configured_max_assets_limit_is_enforced() {
 }
 
 #[tokio::test]
+async fn configured_body_size_limit_is_enforced() {
+    let app = router(state("http://127.0.0.1:1", &["--api-max-body-size", "10"]));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
 async fn submitted_asset_is_analyzed_and_written_back_without_library_search() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let writes = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));

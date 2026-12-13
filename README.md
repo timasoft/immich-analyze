@@ -169,6 +169,7 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_API_BIND` | API listen address | `0.0.0.0:8080` |
 | `IMMICH_ANALYZE_API_TOKEN` | Bearer token required for analysis; separate from Immich and AI provider keys | none |
 | `IMMICH_ANALYZE_API_MAX_ASSETS` | Maximum asset references accepted per API request | `100` |
+| `IMMICH_ANALYZE_API_MAX_BODY_SIZE` | Maximum size in bytes of the JSON request body accepted by the API | `65536` |
 | `IMMICH_ANALYZE_OVERWRITE_EXISTING` | If true, overwrite existing descriptions (alias for `--overwrite-policy all`) | `false` |
 | `IMMICH_ANALYZE_OVERWRITE_POLICY` | Overwrite policy: `none` (skip any with description), `all` (process everything), `missing-ai` (process only if no `[AI]...[/AI]` block). Overrides `IMMICH_ANALYZE_OVERWRITE_EXISTING` | `none` |
 | `IMMICH_ANALYZE_PRESERVE_HUMAN` | If true, preserve human text outside `[AI]...[/AI]` blocks by only replacing the AI block. Incompatible with `--disable-ai-wrapper` | `false` |
@@ -211,6 +212,8 @@ Options:
           Bearer token required by POST /analyze (required with --api) [env: IMMICH_ANALYZE_API_TOKEN]
       --api-max-assets <API_MAX_ASSETS>
           Maximum number of asset references accepted per API request [default: 100]
+      --api-max-body-size <API_MAX_BODY_SIZE>
+          Maximum size in bytes of the JSON request body accepted by the API [default: 65536]
   -o, --overwrite-existing
           Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
   -O, --overwrite-policy <OVERWRITE_POLICY>
