@@ -1,6 +1,7 @@
 use crate::{
     args::{Interface, OverwritePolicy},
     error::AnalysisError,
+    health::mark_activity,
     host_manager::ImageAnalysisResult,
     immich_api::ApiProvider,
 };
@@ -12,7 +13,7 @@ use reqwest::{
     StatusCode,
     header::{HeaderMap, HeaderValue, USER_AGENT},
 };
-use std::{borrow::Cow, error::Error, io::Cursor, sync::OnceLock};
+use std::{borrow::Cow, error::Error, io::Cursor, sync::OnceLock, time::Duration};
 use strsim::levenshtein;
 use uuid::Uuid;
 
@@ -145,6 +146,24 @@ pub fn image_bytes_to_png_base64(
             error: format_error_chain(&err),
         })?;
     Ok(STANDARD.encode(png_data.into_inner()))
+}
+
+/// Blocks until Immich's Smart Search queue is idle.
+///
+/// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
+pub async fn wait_for_smart_search_idle(provider: &ApiProvider, poll_interval_secs: u64) {
+    loop {
+        match provider.smart_search_idle().await {
+            Ok(true) => return,
+            Ok(false) => debug!("Immich Smart Search is busy; pausing analysis"),
+            Err(err) => warn!(
+                "Could not read Immich Smart Search status: {}",
+                err.user_message()
+            ),
+        }
+        mark_activity();
+        tokio::time::sleep(Duration::from_secs(poll_interval_secs)).await;
+    }
 }
 
 /// Check overwrite policy and return decision on how to handle the asset.

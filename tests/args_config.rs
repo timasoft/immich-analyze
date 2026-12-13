@@ -227,6 +227,9 @@ fn monitor_config_is_derived_from_args() {
         "fullsize",
         "--api-poll-interval",
         "7",
+        "--wait-for-smart-search",
+        "--smart-search-poll-interval",
+        "15",
         "-O",
         "all",
     ]);
@@ -240,6 +243,8 @@ fn monitor_config_is_derived_from_args() {
     assert!(config.preserve_human);
     assert!(!config.disable_ai_wrapper);
     assert_eq!(config.thumbnail_size, ThumbnailSize::Fullsize);
+    assert!(config.wait_for_smart_search);
+    assert_eq!(config.smart_search_poll_interval, 15);
 }
 
 #[test]

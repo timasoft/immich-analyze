@@ -9,6 +9,7 @@ use crate::{
     clippy::module_name_repetitions,
     reason = "a config type in the `config` module reads better with the `Config` suffix"
 )]
+#[expect(clippy::struct_excessive_bools)]
 pub struct MonitorConfig {
     pub lang: String,
     pub overwrite_policy: OverwritePolicy,
@@ -17,6 +18,8 @@ pub struct MonitorConfig {
     pub preserve_human: bool,
     pub disable_ai_wrapper: bool,
     pub thumbnail_size: ThumbnailSize,
+    pub wait_for_smart_search: bool,
+    pub smart_search_poll_interval: u64,
 }
 
 impl MonitorConfig {
@@ -30,6 +33,8 @@ impl MonitorConfig {
             preserve_human: args.preserve_human,
             disable_ai_wrapper: args.disable_ai_wrapper,
             thumbnail_size: args.thumbnail_size,
+            wait_for_smart_search: args.wait_for_smart_search,
+            smart_search_poll_interval: args.smart_search_poll_interval,
         }
     }
 }

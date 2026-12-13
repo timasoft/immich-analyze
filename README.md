@@ -398,6 +398,7 @@ The application integrates with your Immich instance by analyzing preview images
 - **Monitor Mode** (`--monitor`): Automatically process new images as they're added to Immich.
 - **API Mode** (`--api`): Process assets submitted to `POST /analyze` on demand.
 - **Combinations**: Pass any combination of the three flags. For example, `--batch --monitor` processes existing images in the background while monitoring for new additions, and `--api --batch --monitor` runs all three modes together. The deprecated hidden `--combined` flag is an alias for `--batch --monitor`.
+- **Smart Search cooperation**: With `--wait-for-smart-search`, each analysis waits until Immich's `smartSearch` queue has no waiting or active jobs before downloading the thumbnail.
 
 ### Immich API
 - Uses Immich REST API for all data operations
@@ -415,8 +416,9 @@ The API key used must have the following permissions enabled in the Immich admin
 | `/api/assets/{id}/thumbnail` | GET    | `asset.view` (+ `asset.download` on `fullsize`) | Download thumbnail images for AI analysis   |
 | `/api/assets/{id}`           | PUT    | `asset.update`                                  | Write generated descriptions back to assets |
 | `/api/assets/{id}`           | GET    | `asset.read`                                    | Check asset existence and read metadata     |
+| `/api/jobs`                  | GET    | `job.read`                                      | Read Smart Search queue status when enabled |
 
-> **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled.
+> **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled. `job.read` is additionally required for `--wait-for-smart-search`.
 
 ### Core Features
 - Automatic retry logic with multiple AI service hosts and automatic failover

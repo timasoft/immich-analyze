@@ -7,6 +7,7 @@ use crate::{
     prompt_enricher::enrich_prompt_if_needed,
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
+        wait_for_smart_search_idle,
     },
 };
 use bytes::Bytes;
@@ -291,6 +292,14 @@ async fn handle_api_poll(
 
                     tokio::spawn(async move {
                         rust_i18n::set_locale(&config_clone.lang);
+
+                        if config_clone.wait_for_smart_search {
+                            wait_for_smart_search_idle(
+                                &bg_ctx_clone.immich_api_provider,
+                                config_clone.smart_search_poll_interval,
+                            )
+                            .await;
+                        }
 
                         let thumbnail_data = match bg_ctx_clone
                             .immich_api_provider

@@ -61,6 +61,8 @@ Only one API request batch runs at a time, with the usual `MAX_CONCURRENT` setti
 
 Use finite `IMMICH_ANALYZE_MAX_RETRIES` (for example `3`) for bounded AI retry cycles, and allow enough time in any client/reverse-proxy timeout for the batch to finish. There is no persistent job queue; interrupted requests can be resubmitted using the existing overwrite policy.
 
+`--wait-for-smart-search` (Docker: `IMMICH_ANALYZE_WAIT_FOR_SMART_SEARCH=true`) is honored per submitted asset: analysis waits until Immich's `smartSearch` queue has no waiting or active jobs, so a request may stay open while indexing runs. It requires an Immich API key with `job.read`.
+
 On SIGINT/SIGTERM the API server stops accepting requests and finishes in-flight ones, batch processing is cancelled, and monitoring stops. Assets interrupted by shutdown may not receive a description; run again with the same overwrite policy to finish them.
 
 ## Health checks

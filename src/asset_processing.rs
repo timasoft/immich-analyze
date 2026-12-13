@@ -8,32 +8,14 @@ use crate::{
     prompt_enricher::enrich_prompt_if_needed,
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
+        wait_for_smart_search_idle,
     },
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt as _};
-use log::{debug, warn};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
-
-/// Blocks until Immich's Smart Search queue is idle.
-///
-/// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
-async fn wait_for_smart_search_idle(provider: &ApiProvider, poll_interval_secs: u64) {
-    loop {
-        match provider.smart_search_idle().await {
-            Ok(true) => return,
-            Ok(false) => debug!("Immich Smart Search is busy; pausing analysis"),
-            Err(err) => warn!(
-                "Could not read Immich Smart Search status: {}",
-                err.user_message()
-            ),
-        }
-        mark_activity();
-        tokio::time::sleep(Duration::from_secs(poll_interval_secs)).await;
-    }
-}
 
 async fn process_asset_with_existing_check(
     ctx: &ProcessingContext<'_>,
