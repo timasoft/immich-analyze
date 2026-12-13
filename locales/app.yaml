@@ -90,6 +90,9 @@ progress.finished:
 progress.processing_complete:
   en: " Processing completed"
   ru: " Обработка завершена"
+progress.api_analysis_complete:
+  en: " API analysis completed"
+  ru: " Анализ через API завершён"
 
 # Status indicators
 status.success:
@@ -212,6 +215,12 @@ error.batch_mode_failed:
 error.api_mode_failed:
   en: " API mode failed: %{error}"
   ru: " Режим API завершился с ошибкой: %{error}"
+error.api_token_required:
+  en: "API mode requires IMMICH_ANALYZE_API_TOKEN or --api-token"
+  ru: "Режим API требует IMMICH_ANALYZE_API_TOKEN или --api-token"
+error.api_concurrency_zero:
+  en: "API mode requires --max-concurrent greater than zero"
+  ru: "Режим API требует --max-concurrent больше нуля"
 error.no_hosts_configured:
   en: " No AI service hosts are configured"
   ru: " Не настроены ИИ сервисы (хосты)"

@@ -12,13 +12,19 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State as AxumState},
-    http::{StatusCode, header},
+    http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse as _, Response},
     routing::{get, post},
 };
+use axum_extra::{
+    TypedHeader,
+    headers::{Authorization, authorization::Bearer},
+    typed_header::TypedHeaderRejection,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
+use subtle::ConstantTimeEq as _;
 use tokio::sync::Mutex;
 #[cfg(feature = "test")]
 use tokio::sync::MutexGuard;
@@ -143,19 +149,41 @@ pub fn asset_id_from_url(link: &str) -> Option<Uuid> {
 
 async fn authorize(
     AxumState(state): AxumState<Arc<State>>,
+    auth: Result<TypedHeader<Authorization<Bearer>>, TypedHeaderRejection>,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
     let expected = state.args.api_token.as_deref().unwrap_or_default();
-    let supplied = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if expected.is_empty() || supplied != Some(expected) {
+    let supplied = auth.as_ref().ok().map(|TypedHeader(header)| header.token());
+    let authorized =
+        !expected.is_empty() && supplied.is_some_and(|token| token_matches(expected, token));
+    if !authorized {
+        // Log the reason only: never the supplied or expected token.
+        let reason = if expected.is_empty() {
+            "no token configured"
+        } else if supplied.is_none() {
+            match &auth {
+                Err(rejection) if rejection.is_missing() => "missing Authorization header",
+                _ => "malformed Authorization header",
+            }
+        } else {
+            "token mismatch"
+        };
+        log::warn!(
+            "Rejected {} {}: {reason}",
+            request.method(),
+            request.uri().path()
+        );
         return error(StatusCode::UNAUTHORIZED, "Valid Bearer token required").into_response();
     }
     next.run(request).await
+}
+
+/// Compares tokens in constant time so response timing
+/// does not reveal how many leading bytes match.
+fn token_matches(expected: &str, supplied: &str) -> bool {
+    let (expected_bytes, supplied_bytes) = (expected.as_bytes(), supplied.as_bytes());
+    expected_bytes.len() == supplied_bytes.len() && expected_bytes.ct_eq(supplied_bytes).into()
 }
 
 async fn analyze(
@@ -171,7 +199,7 @@ async fn analyze(
     })?;
     let progress = Arc::new(Mutex::new(Indicator::new(
         assets.len() as u64,
-        "API analysis",
+        &rust_i18n::t!("progress.api_analysis_complete"),
     )));
     let results = process_assets_concurrently(
         assets,

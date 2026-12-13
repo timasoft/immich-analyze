@@ -110,12 +110,24 @@ async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
     let state = state("http://127.0.0.1:1", &[]);
     let app = router(Arc::clone(&state));
     let body = serde_json::json!({"asset_ids": [ID]});
-    for token in [None, Some("Bearer wrong")] {
+    for token in [
+        None,
+        Some("Bearer wrong"),
+        Some("Bearer"),
+        Some("Bearer   "),
+        Some("Basic dGVzdA=="),
+    ] {
         assert_eq!(
             submit(app.clone(), body.clone(), token).await.status(),
-            StatusCode::UNAUTHORIZED
+            StatusCode::UNAUTHORIZED,
+            "{token:?}"
         );
     }
+    let malformed = submit(app.clone(), body.clone(), Some("Basic dGVzdA==")).await;
+    let bytes = axum::body::to_bytes(malformed.into_body(), 1024)
+        .await
+        .expect("body");
+    assert!(bytes.starts_with(b"{\"error\":"), "{bytes:?}");
     assert_eq!(
         submit(
             app.clone(),
@@ -137,10 +149,20 @@ async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
         .expect("health");
     assert_eq!(health.status(), StatusCode::OK);
     let _guard = state.hold_batch().await;
-    assert_eq!(
-        submit(app, body, Some("Bearer test-token")).await.status(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    // Scheme parsing is case-insensitive and allows extra spaces (RFC 9110);
+    // reaching the batch lock proves authorization passed.
+    for auth in [
+        "Bearer test-token",
+        "bearer test-token",
+        "BEARER test-token",
+        "Bearer   test-token",
+    ] {
+        assert_eq!(
+            submit(app.clone(), body.clone(), Some(auth)).await.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "{auth}"
+        );
+    }
 }
 
 #[tokio::test]

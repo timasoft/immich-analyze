@@ -324,10 +324,12 @@ pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
             .as_ref()
             .is_none_or(|token| token.trim().is_empty())
     {
-        return Err("API mode requires IMMICH_ANALYZE_API_TOKEN or --api-token".into());
+        return Err(rust_i18n::t!("error.api_token_required").to_string().into());
     }
     if args.api && args.max_concurrent == 0 {
-        return Err("API mode requires --max-concurrent greater than zero".into());
+        return Err(rust_i18n::t!("error.api_concurrency_zero")
+            .to_string()
+            .into());
     }
     if args.combined {
         eprintln!("{}", rust_i18n::t!("warning.combined_deprecated"));
