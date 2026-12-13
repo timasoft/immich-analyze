@@ -93,6 +93,15 @@ fn links_and_ids_are_deduplicated_and_invalid_inputs_rejected() {
         .into_assets(100)
         .is_err()
     );
+    // 0 disables the asset-count limit.
+    assert!(
+        AnalyzeRequest {
+            asset_ids: vec![Uuid::parse_str(ID).expect("id"); 101],
+            urls: vec![],
+        }
+        .into_assets(0)
+        .is_ok()
+    );
     assert!(
         AnalyzeRequest {
             asset_ids: vec![Uuid::parse_str(ID).expect("id"), Uuid::nil()],
@@ -101,6 +110,29 @@ fn links_and_ids_are_deduplicated_and_invalid_inputs_rejected() {
         .into_assets(1)
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn zero_body_size_disables_the_body_limit() {
+    let body = serde_json::json!({"asset_ids": [ID], "padding": "x".repeat(70 * 1024)});
+    let limited = state("http://127.0.0.1:1", &[]);
+    let response = submit(
+        router(Arc::clone(&limited)),
+        body.clone(),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let unlimited = state("http://127.0.0.1:1", &["--api-max-body-size", "0"]);
+    let response = submit(
+        router(Arc::clone(&unlimited)),
+        body,
+        Some("Bearer test-token"),
+    )
+    .await;
+    // The oversized body passes the disabled limit and is fully read; it is then
+    // rejected by JSON deserialization because of the unknown "padding" field.
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

@@ -211,9 +211,9 @@ Options:
       --api-token <API_TOKEN>
           Bearer token required by POST /analyze (required with --api) [env: IMMICH_ANALYZE_API_TOKEN]
       --api-max-assets <API_MAX_ASSETS>
-          Maximum number of asset references accepted per API request [default: 100]
+          Maximum number of asset references accepted per API request (0 = no limit) [default: 100]
       --api-max-body-size <API_MAX_BODY_SIZE>
-          Maximum size in bytes of the JSON request body accepted by the API [default: 65536]
+          Maximum size in bytes of the JSON request body accepted by the API (0 = no limit) [default: 65536]
   -o, --overwrite-existing
           Overwrite existing asset descriptions (process all assets regardless of existing descriptions) (same as --overwrite-policy all)
   -O, --overwrite-policy <OVERWRITE_POLICY>

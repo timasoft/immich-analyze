@@ -105,10 +105,10 @@ impl AnalyzeRequest {
     /// Validates the submitted references and converts them into asset IDs.
     ///
     /// # Errors
-    /// Returns an error when the request is empty, exceeds `max_assets` references,
-    /// or contains an invalid Immich asset URL.
+    /// Returns an error when the request is empty, exceeds `max_assets` references
+    /// (0 disables the limit), or contains an invalid Immich asset URL.
     pub fn into_assets(self, max_assets: usize) -> Result<Vec<AssetRef>, ApiError> {
-        if self.asset_ids.len().saturating_add(self.urls.len()) > max_assets {
+        if max_assets > 0 && self.asset_ids.len().saturating_add(self.urls.len()) > max_assets {
             return Err(error(
                 StatusCode::BAD_REQUEST,
                 &format!("Submit at most {max_assets} assets"),
@@ -234,6 +234,11 @@ async fn analyze(
 }
 
 pub fn router(state: Arc<State>) -> Router {
+    let body_limit = if state.args.api_max_body_size == 0 {
+        DefaultBodyLimit::disable()
+    } else {
+        DefaultBodyLimit::max(state.args.api_max_body_size)
+    };
     Router::new()
         .route("/analyze", post(analyze))
         .route_layer(middleware::from_fn_with_state(
@@ -241,7 +246,7 @@ pub fn router(state: Arc<State>) -> Router {
             authorize,
         ))
         .route("/health", get(|| async { "OK" }))
-        .layer(DefaultBodyLimit::max(state.args.api_max_body_size))
+        .layer(body_limit)
         .with_state(state)
 }
 
