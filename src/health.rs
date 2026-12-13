@@ -1,6 +1,6 @@
 use log::{error, info, warn};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -8,6 +8,7 @@ use tokio::net::TcpListener;
 const ACTIVITY_TIMEOUT_SECS: u64 = 120;
 
 static LAST_ACTIVITY: OnceLock<AtomicU64> = OnceLock::new();
+static API_READY: AtomicBool = AtomicBool::new(false);
 
 fn timestamp_secs() -> u64 {
     SystemTime::now()
@@ -26,19 +27,21 @@ pub fn mark_activity() {
     get_tracker().store(timestamp_secs(), Ordering::Relaxed);
 }
 
+/// Mark the on-demand API listener as ready.
+///
+/// Called once after the API server binds. From then on the health check reports `200 OK`.
+pub fn mark_api_ready() {
+    API_READY.store(true, Ordering::Relaxed);
+}
+
 /// Start a lightweight health check HTTP server.
 ///
 /// Responds with:
-/// - `200 OK` if the app has shown activity within `ACTIVITY_TIMEOUT_SECS`
+/// - `200 OK` if API mode has signalled readiness, or the app has shown activity within `ACTIVITY_TIMEOUT_SECS`
 /// - `503 Service Unavailable` if the app appears hung (no recent activity)
 ///
 /// Runs as a background task — if the port is already in use, logs a warning and exits silently.
 pub async fn start_health_server(port: u16) {
-    start_health_server_with_idle(port, false).await;
-}
-
-/// Start a health server that can consider intentional API-mode idleness healthy.
-pub async fn start_health_server_with_idle(port: u16, idle_healthy: bool) {
     if port == 0 {
         return;
     }
@@ -67,7 +70,7 @@ pub async fn start_health_server_with_idle(port: u16, idle_healthy: bool) {
 
                         let now = timestamp_secs();
                         let last_activity = get_tracker().load(Ordering::Relaxed);
-                        let is_healthy = idle_healthy
+                        let is_healthy = API_READY.load(Ordering::Relaxed)
                             || now.saturating_sub(last_activity) < ACTIVITY_TIMEOUT_SECS;
 
                         let response = if request.starts_with("GET /health") && is_healthy {

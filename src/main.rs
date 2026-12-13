@@ -41,9 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start health check HTTP server for Docker HEALTHCHECK
     let health_port = args.health_port;
-    let idle_healthy = args.api;
     tokio::spawn(async move {
-        health::start_health_server_with_idle(health_port, idle_healthy).await;
+        health::start_health_server(health_port).await;
     });
 
     // Create data access based on mode

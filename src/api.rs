@@ -4,6 +4,7 @@ use crate::{
     args::Args,
     asset_processing::process_assets_concurrently,
     error::AnalysisError,
+    health,
     host_manager::HostManager,
     immich_api::{ApiProvider, AssetRef},
     progress::Indicator,
@@ -262,6 +263,7 @@ pub async fn run(
 ) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(args.api_bind).await?;
     log::info!("API server listening on {}", listener.local_addr()?);
+    health::mark_api_ready();
     let state = Arc::new(State::new(args, provider, locale, hosts));
     axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown_signal())
