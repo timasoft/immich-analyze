@@ -8,7 +8,6 @@ use crate::{
     prompt_enricher::enrich_prompt_if_needed,
     utils::{
         OverwriteDecision, blocked_marker_text, build_final_description, check_overwrite_policy,
-        wait_for_smart_search_idle,
     },
 };
 use bytes::Bytes;
@@ -105,7 +104,11 @@ pub async fn process_assets_concurrently(
             rust_i18n::set_locale(&lang);
             mark_activity();
             if args.wait_for_smart_search {
-                wait_for_smart_search_idle(immich_api_provider, args.smart_search_poll_interval)
+                immich_api_provider
+                    .wait_for_smart_search_idle(
+                        args.smart_search_poll_interval,
+                        args.smart_search_progress_log_interval,
+                    )
                     .await;
             }
             let thumbnail_data = match immich_api_provider

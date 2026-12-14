@@ -24,6 +24,28 @@ fn server_errors_and_rate_limits_are_retried_while_client_errors_are_not() {
 }
 
 #[test]
+fn jobs_errors_name_the_jobs_endpoint() {
+    rust_i18n::set_locale("en");
+
+    let http = AnalysisError::HttpError {
+        status: StatusCode::FORBIDDEN,
+        subject: Subject::Jobs,
+        response: "forbidden".to_owned(),
+    }
+    .user_message();
+    let json = AnalysisError::JsonParsing {
+        subject: Subject::Jobs,
+        error: "missing field `smartSearch`".to_owned(),
+    }
+    .user_message();
+
+    assert!(http.contains("jobs status"));
+    assert!(http.contains("403"));
+    assert!(json.contains("jobs status"));
+    assert!(json.contains("missing field `smartSearch`"));
+}
+
+#[test]
 fn transport_failures_describe_the_offending_asset() {
     rust_i18n::set_locale("en");
     let asset = Uuid::from_u128(9);

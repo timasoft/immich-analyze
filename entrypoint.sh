@@ -161,6 +161,10 @@ if [[ "$IMMICH_ANALYZE_SMART_SEARCH_POLL_INTERVAL" =~ ^[0-9]+$ ]]; then
     args+=("--smart-search-poll-interval" "$IMMICH_ANALYZE_SMART_SEARCH_POLL_INTERVAL")
 fi
 
+if [[ "$IMMICH_ANALYZE_SMART_SEARCH_PROGRESS_LOG_INTERVAL" =~ ^[0-9]+$ ]]; then
+    args+=("--smart-search-progress-log-interval" "$IMMICH_ANALYZE_SMART_SEARCH_PROGRESS_LOG_INTERVAL")
+fi
+
 if [[ "$IMMICH_ANALYZE_MAX_RETRIES" =~ ^[0-9]+$ ]]; then
     args+=("--max-retries" "$IMMICH_ANALYZE_MAX_RETRIES")
 fi

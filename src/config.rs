@@ -20,6 +20,7 @@ pub struct MonitorConfig {
     pub thumbnail_size: ThumbnailSize,
     pub wait_for_smart_search: bool,
     pub smart_search_poll_interval: u64,
+    pub smart_search_progress_log_interval: u64,
 }
 
 impl MonitorConfig {
@@ -35,6 +36,7 @@ impl MonitorConfig {
             thumbnail_size: args.thumbnail_size,
             wait_for_smart_search: args.wait_for_smart_search,
             smart_search_poll_interval: args.smart_search_poll_interval,
+            smart_search_progress_log_interval: args.smart_search_progress_log_interval,
         }
     }
 }

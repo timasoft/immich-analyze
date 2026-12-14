@@ -8,6 +8,7 @@ pub enum Subject {
     AssetsList,
     ModelsList,
     TestCompletion,
+    Jobs,
     Asset(Uuid),
 }
 
@@ -17,6 +18,7 @@ impl Display for Subject {
             Self::AssetsList => f.write_str("assets list"),
             Self::ModelsList => f.write_str("models list"),
             Self::TestCompletion => f.write_str("test completion"),
+            Self::Jobs => f.write_str("jobs status"),
             Self::Asset(asset_id) => write!(f, "asset {asset_id}"),
         }
     }
@@ -107,6 +109,11 @@ impl AnalysisError {
                     status = status.to_string(),
                     response = response
                 ),
+                Subject::Jobs => rust_i18n::t!(
+                    "error.http_error_with_details_for_jobs",
+                    status = status.to_string(),
+                    response = response
+                ),
                 Subject::Asset(asset_id) => rust_i18n::t!(
                     "error.http_error_with_details_for_asset",
                     asset_id = asset_id,
@@ -131,6 +138,9 @@ impl AnalysisError {
                     "error.json_parsing_with_details_for_test_completion",
                     error = error,
                 ),
+                Subject::Jobs => {
+                    rust_i18n::t!("error.json_parsing_with_details_for_jobs", error = error)
+                }
                 Subject::Asset(asset_id) => rust_i18n::t!(
                     "error.json_parsing_with_details_for_asset",
                     asset_id = asset_id,

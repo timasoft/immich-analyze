@@ -4,6 +4,7 @@
 use axum::{
     Json, Router,
     body::Body,
+    extract::Path,
     http::{Request, StatusCode, header},
     response::Response,
     routing::{get, post},
@@ -504,5 +505,83 @@ async fn wait_for_smart_search_gates_api_analysis_on_queue_status() {
         "the queue must be polled until idle before analysis proceeds, events: {recorded:?}"
     );
     drop(recorded);
+    server.abort();
+}
+
+#[tokio::test]
+async fn queued_smart_search_waiters_reuse_the_idle_confirmation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const OTHER_ID: &str = "11111111-1111-4111-8111-111111111111";
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let png = test_png();
+
+    let mock = Router::new()
+        .route(
+            "/api/jobs",
+            get({
+                let poll_log = Arc::clone(&poll_count);
+                move || {
+                    let per_request = Arc::clone(&poll_log);
+                    async move {
+                        // The first poll reports a busy queue, the next one reports idle.
+                        let poll = per_request.fetch_add(1, Ordering::Relaxed);
+                        Json(serde_json::json!({
+                            "smartSearch": {
+                                "jobCounts": {"active": 0_u64, "waiting": u64::from(poll == 0)}
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/assets/{id}/thumbnail",
+            get(move || {
+                let thumbnail = png.clone();
+                async move { thumbnail }
+            }),
+        )
+        .route(
+            "/api/assets/{id}",
+            get(|Path(id): Path<Uuid>| async move {
+                Json(serde_json::json!({"id": id, "exifInfo": {}}))
+            })
+            .put(|| async { StatusCode::OK }),
+        );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let app = router(state(
+        &base,
+        &[
+            "--wait-for-smart-search",
+            "--smart-search-poll-interval",
+            "1",
+            "--max-concurrent",
+            "2",
+        ],
+    ));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID, OTHER_ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    for pointer in ["/results/0/status", "/results/1/status"] {
+        assert_eq!(
+            body.pointer(pointer),
+            Some(&serde_json::json!("analyzed")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        poll_count.load(Ordering::Relaxed),
+        2,
+        "the worker that queued behind the poll must reuse its idle confirmation instead of polling again"
+    );
     server.abort();
 }

@@ -1,13 +1,21 @@
 use crate::{
     args::ThumbnailSize,
     error::{AnalysisError, Subject},
+    health::mark_activity,
     utils::{default_headers, format_error_chain},
 };
 use bytes::Bytes;
 use log::{debug, info, warn};
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
@@ -151,6 +159,10 @@ pub struct ApiProvider {
     clients: Vec<Client>,
     /// Base URL of the Immich server (e.g., "<https://immich.example.com>")
     base_url: Url,
+    /// Serializes Smart Search status polling across concurrent users of this provider
+    smart_search_wait: Arc<Mutex<()>>,
+    /// Incremented whenever a status poll finds the queue idle
+    smart_search_idle_epoch: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for ApiProvider {
@@ -158,7 +170,7 @@ impl std::fmt::Debug for ApiProvider {
         f.debug_struct("ApiProvider")
             .field("base_url", &self.base_url)
             .field("clients", &format!("{} clients", self.clients.len()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -205,7 +217,12 @@ impl ApiProvider {
             });
         }
 
-        Ok(Self { clients, base_url })
+        Ok(Self {
+            clients,
+            base_url,
+            smart_search_wait: Arc::new(Mutex::new(())),
+            smart_search_idle_epoch: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     /// Waits for the Immich server to become reachable by pinging `/api/server/ping`.
@@ -312,24 +329,22 @@ impl ApiProvider {
         let mut last_error = None;
         for client in &self.clients {
             match client.get(url.clone()).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    let jobs: JobsStatus =
-                        resp.json()
-                            .await
-                            .map_err(|err| AnalysisError::HttpClientError {
-                                asset_id: None,
-                                error: format!(
-                                    "unexpected jobs response: {}",
-                                    format_error_chain(&err)
-                                ),
-                            })?;
-                    let counts = jobs.smart_search.job_counts;
-                    return Ok(counts.waiting == 0 && counts.active == 0);
-                }
+                Ok(resp) if resp.status().is_success() => match resp.json::<JobsStatus>().await {
+                    Ok(jobs) => {
+                        let counts = jobs.smart_search.job_counts;
+                        return Ok(counts.waiting == 0 && counts.active == 0);
+                    }
+                    Err(err) => {
+                        last_error = Some(AnalysisError::JsonParsing {
+                            subject: Subject::Jobs,
+                            error: format_error_chain(&err),
+                        });
+                    }
+                },
                 Ok(resp) => {
                     last_error = Some(AnalysisError::HttpError {
                         status: resp.status(),
-                        subject: Subject::AssetsList,
+                        subject: Subject::Jobs,
                         response: resp.text().await.unwrap_or_default(),
                     });
                 }
@@ -348,6 +363,65 @@ impl ApiProvider {
                 error: "No API keys available".to_owned(),
             }),
         )
+    }
+
+    /// Blocks until Immich's Smart Search queue is idle.
+    ///
+    /// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
+    /// Emits a progress log with the elapsed time every `progress_log_interval_secs` seconds;
+    /// `0` disables progress logging.
+    ///
+    /// Waiters sharing this provider queue behind one another: the first one polls the queue, and
+    /// a waiter that queued up in the meantime reuses an idle confirmation made while it waited.
+    pub async fn wait_for_smart_search_idle(
+        &self,
+        poll_interval_secs: u64,
+        progress_log_interval_secs: u64,
+    ) {
+        let epoch = self.smart_search_idle_epoch.load(Ordering::Acquire);
+        let _wait_guard = self.smart_search_wait.lock().await;
+        if self.smart_search_idle_epoch.load(Ordering::Acquire) != epoch {
+            // Another waiter confirmed the queue was idle while this call was queued.
+            return;
+        }
+        let progress_log_interval = Duration::from_secs(progress_log_interval_secs);
+        let started = Instant::now();
+        let mut last_progress_log = Duration::ZERO;
+        let mut saw_busy = false;
+        loop {
+            match self.smart_search_idle().await {
+                Ok(true) => {
+                    self.smart_search_idle_epoch.fetch_add(1, Ordering::Release);
+                    if saw_busy {
+                        info!(
+                            "Immich Smart Search is idle after {}s; resuming analysis",
+                            started.elapsed().as_secs()
+                        );
+                    }
+                    return;
+                }
+                Ok(false) => {
+                    saw_busy = true;
+                    debug!("Immich Smart Search is busy; pausing analysis");
+                }
+                Err(err) => warn!(
+                    "Could not read Immich Smart Search status: {}",
+                    err.user_message()
+                ),
+            }
+            mark_activity();
+            let waited = started.elapsed();
+            if progress_log_interval_secs > 0
+                && waited.saturating_sub(last_progress_log) >= progress_log_interval
+            {
+                info!(
+                    "Still waiting for Immich Smart Search to go idle ({}s elapsed)",
+                    waited.as_secs()
+                );
+                last_progress_log = waited;
+            }
+            tokio::time::sleep(Duration::from_secs(poll_interval_secs)).await;
+        }
     }
 
     /// Fetches the analyzable assets from the Immich library.
