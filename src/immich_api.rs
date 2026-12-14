@@ -1,17 +1,17 @@
 use crate::{
     args::ThumbnailSize,
     error::{AnalysisError, Subject},
-    health::mark_activity,
+    health::{mark_activity, sleep_with_activity},
     utils::{default_headers, format_error_chain},
 };
 use bytes::Bytes;
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde::Deserialize;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -163,6 +163,8 @@ pub struct ApiProvider {
     smart_search_wait: Arc<Mutex<()>>,
     /// Incremented whenever a status poll finds the queue idle
     smart_search_idle_epoch: Arc<AtomicU64>,
+    /// Set once a permanent jobs-status failure disables the wait for this run
+    smart_search_disabled: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ApiProvider {
@@ -222,6 +224,7 @@ impl ApiProvider {
             base_url,
             smart_search_wait: Arc::new(Mutex::new(())),
             smart_search_idle_epoch: Arc::new(AtomicU64::new(0)),
+            smart_search_disabled: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -373,6 +376,9 @@ impl ApiProvider {
     ///
     /// Waiters sharing this provider queue behind one another: the first one polls the queue, and
     /// a waiter that queued up in the meantime reuses an idle confirmation made while it waited.
+    ///
+    /// A permanent failure (for example a missing `job.read` permission) disables the wait for the
+    /// rest of the run instead of blocking analysis forever.
     pub async fn wait_for_smart_search_idle(
         &self,
         poll_interval_secs: u64,
@@ -380,6 +386,9 @@ impl ApiProvider {
     ) {
         let epoch = self.smart_search_idle_epoch.load(Ordering::Acquire);
         let _wait_guard = self.smart_search_wait.lock().await;
+        if self.smart_search_disabled.load(Ordering::Relaxed) {
+            return;
+        }
         if self.smart_search_idle_epoch.load(Ordering::Acquire) != epoch {
             // Another waiter confirmed the queue was idle while this call was queued.
             return;
@@ -404,10 +413,18 @@ impl ApiProvider {
                     saw_busy = true;
                     debug!("Immich Smart Search is busy; pausing analysis");
                 }
-                Err(err) => warn!(
+                Err(err) if err.is_retryable() => warn!(
                     "Could not read Immich Smart Search status: {}",
                     err.user_message()
                 ),
+                Err(err) => {
+                    error!(
+                        "Cannot read Immich Smart Search status ({}); continuing without waiting",
+                        err.user_message()
+                    );
+                    self.smart_search_disabled.store(true, Ordering::Relaxed);
+                    return;
+                }
             }
             mark_activity();
             let waited = started.elapsed();
@@ -420,7 +437,7 @@ impl ApiProvider {
                 );
                 last_progress_log = waited;
             }
-            tokio::time::sleep(Duration::from_secs(poll_interval_secs)).await;
+            sleep_with_activity(Duration::from_secs(poll_interval_secs)).await;
         }
     }
 

@@ -1,11 +1,17 @@
 use log::{error, info, warn};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 const ACTIVITY_TIMEOUT_SECS: u64 = 120;
+
+/// Maximum time a long wait sleeps without reporting health activity.
+///
+/// Kept below `ACTIVITY_TIMEOUT_SECS` so `/health` stays at `200 OK` during
+/// a long wait even when the caller's interval is configured larger.
+const WAIT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(ACTIVITY_TIMEOUT_SECS / 4);
 
 static LAST_ACTIVITY: OnceLock<AtomicU64> = OnceLock::new();
 static API_READY: AtomicBool = AtomicBool::new(false);
@@ -25,6 +31,21 @@ fn get_tracker() -> &'static AtomicU64 {
 /// Call this periodically from main processing loops (monitor, batch).
 pub fn mark_activity() {
     get_tracker().store(timestamp_secs(), Ordering::Relaxed);
+}
+
+/// Sleeps for `duration`, reporting health activity at least every
+/// `WAIT_HEARTBEAT_INTERVAL`.
+///
+/// Chunking keeps `/health` reporting `200 OK` during long waits even when the
+/// caller's interval exceeds the health activity timeout.
+pub async fn sleep_with_activity(duration: Duration) {
+    let mut remaining = duration;
+    while !remaining.is_zero() {
+        let chunk = remaining.min(WAIT_HEARTBEAT_INTERVAL);
+        tokio::time::sleep(chunk).await;
+        remaining = remaining.saturating_sub(chunk);
+        mark_activity();
+    }
 }
 
 /// Mark the on-demand API listener as ready.
