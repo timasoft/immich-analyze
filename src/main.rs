@@ -154,6 +154,9 @@ fn print_run_stats(args: &Args) {
         OverwritePolicy::MissingAi => println!("{}", rust_i18n::t!("main.missing_ai_enabled")),
         OverwritePolicy::None => {}
     }
+    if args.wait_for_smart_search {
+        println!("{}", rust_i18n::t!("main.wait_for_smart_search"));
+    }
 }
 
 async fn run_modes(

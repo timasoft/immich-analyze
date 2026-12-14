@@ -103,6 +103,14 @@ pub async fn process_assets_concurrently(
         async move {
             rust_i18n::set_locale(&lang);
             mark_activity();
+            if args.wait_for_smart_search {
+                immich_api_provider
+                    .wait_for_smart_search_idle(
+                        args.smart_search_poll_interval,
+                        args.smart_search_progress_log_interval,
+                    )
+                    .await;
+            }
             let thumbnail_data = match immich_api_provider
                 .clone()
                 .get_thumbnail_bytes(&asset_id, args.thumbnail_size)

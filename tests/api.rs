@@ -4,6 +4,7 @@
 use axum::{
     Json, Router,
     body::Body,
+    extract::Path,
     http::{Request, StatusCode, header},
     response::Response,
     routing::{get, post},
@@ -88,6 +89,31 @@ async fn assert_json_error(response: Response) {
             .is_some(),
         "{status}: {body}"
     );
+}
+
+fn test_png() -> Vec<u8> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .expect("PNG");
+    buffer.into_inner()
+}
+
+/// Serves `routes` on an ephemeral port with the shared `/api/chat` stub added,
+/// returning the base URL and the server task handle.
+async fn spawn_mock_immich(routes: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let with_chat = routes.route(
+        "/api/chat",
+        post(|| async { Json(serde_json::json!({"message": {"content": "A test photograph."}})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, with_chat).await.expect("mock server");
+    });
+    (base, server)
 }
 
 #[test]
@@ -274,11 +300,7 @@ async fn submitted_asset_is_analyzed_and_written_back_without_library_search() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let writes = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
     let searches = Arc::new(AtomicUsize::new(0));
-    let mut png_buffer = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgb8(2, 2)
-        .write_to(&mut png_buffer, image::ImageFormat::Png)
-        .expect("PNG");
-    let png = png_buffer.into_inner();
+    let png = test_png();
     let mock = Router::new()
         .route(
             &format!("/api/assets/{ID}/thumbnail"),
@@ -319,12 +341,6 @@ async fn submitted_asset_is_analyzed_and_written_back_without_library_search() {
             }),
         )
         .route(
-            "/api/chat",
-            post(|| async {
-                Json(serde_json::json!({"message": {"content": "A test photograph."}}))
-            }),
-        )
-        .route(
             "/api/assets/00000000-0000-0000-0000-000000000000/thumbnail",
             get(|| async { StatusCode::NOT_FOUND }),
         )
@@ -335,13 +351,7 @@ async fn submitted_asset_is_analyzed_and_written_back_without_library_search() {
                 async { StatusCode::NOT_FOUND }
             }
         });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("listener");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, mock).await.expect("mock server");
-    });
+    let (base, server) = spawn_mock_immich(mock).await;
     let app = router(state(&base, &[]));
     let response = submit(
         app.clone(),
@@ -402,5 +412,328 @@ async fn submitted_asset_is_analyzed_and_written_back_without_library_search() {
         && item.get("status") == Some(&serde_json::json!("error"))));
     assert_eq!(writes.lock().await.len(), 1);
     assert_eq!(searches.load(Ordering::Relaxed), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn wait_for_smart_search_gates_api_analysis_on_queue_status() {
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let png = test_png();
+
+    let mock = Router::new()
+        .route(
+            "/api/jobs",
+            get({
+                let shared = Arc::clone(&events);
+                move || {
+                    let per_request = Arc::clone(&shared);
+                    async move {
+                        let mut log = per_request.lock().await;
+                        // First poll reports a busy queue, later polls report idle.
+                        let busy = !log.contains(&"jobs");
+                        log.push("jobs");
+                        drop(log);
+                        Json(serde_json::json!({
+                            "smartSearch": {
+                                "jobCounts": {"active": 0_u64, "waiting": u64::from(busy)}
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            &format!("/api/assets/{ID}/thumbnail"),
+            get({
+                let shared = Arc::clone(&events);
+                move || {
+                    let per_request = Arc::clone(&shared);
+                    let thumbnail = png.clone();
+                    async move {
+                        per_request.lock().await.push("thumbnail");
+                        thumbnail
+                    }
+                }
+            }),
+        )
+        .route(
+            &format!("/api/assets/{ID}"),
+            get(|| async { Json(serde_json::json!({"id": ID, "exifInfo": {}})) })
+                .put(|| async { StatusCode::OK }),
+        );
+    let (base, server) = spawn_mock_immich(mock).await;
+
+    let app = router(state(
+        &base,
+        &[
+            "--wait-for-smart-search",
+            "--smart-search-poll-interval",
+            "1",
+        ],
+    ));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    assert_eq!(
+        body.pointer("/results/0/status"),
+        Some(&serde_json::json!("analyzed")),
+        "{body}"
+    );
+
+    let recorded = events.lock().await;
+    let thumbnail_pos = recorded
+        .iter()
+        .position(|event| *event == "thumbnail")
+        .expect("thumbnail requested");
+    assert!(
+        recorded
+            .iter()
+            .take(thumbnail_pos)
+            .all(|event| *event == "jobs"),
+        "only jobs polls may precede the thumbnail request, events: {recorded:?}"
+    );
+    assert!(
+        thumbnail_pos >= 2,
+        "the queue must be polled until idle before analysis proceeds, events: {recorded:?}"
+    );
+    drop(recorded);
+    server.abort();
+}
+
+#[tokio::test]
+async fn queued_smart_search_waiters_reuse_the_idle_confirmation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const OTHER_ID: &str = "11111111-1111-4111-8111-111111111111";
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let png = test_png();
+
+    let mock = Router::new()
+        .route(
+            "/api/jobs",
+            get({
+                let poll_log = Arc::clone(&poll_count);
+                move || {
+                    let per_request = Arc::clone(&poll_log);
+                    async move {
+                        // The first poll reports a busy queue, the next one reports idle.
+                        let poll = per_request.fetch_add(1, Ordering::Relaxed);
+                        Json(serde_json::json!({
+                            "smartSearch": {
+                                "jobCounts": {"active": 0_u64, "waiting": u64::from(poll == 0)}
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/assets/{id}/thumbnail",
+            get(move || {
+                let thumbnail = png.clone();
+                async move { thumbnail }
+            }),
+        )
+        .route(
+            "/api/assets/{id}",
+            get(|Path(id): Path<Uuid>| async move {
+                Json(serde_json::json!({"id": id, "exifInfo": {}}))
+            })
+            .put(|| async { StatusCode::OK }),
+        );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let app = router(state(
+        &base,
+        &[
+            "--wait-for-smart-search",
+            "--smart-search-poll-interval",
+            "1",
+            "--max-concurrent",
+            "2",
+        ],
+    ));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID, OTHER_ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    for pointer in ["/results/0/status", "/results/1/status"] {
+        assert_eq!(
+            body.pointer(pointer),
+            Some(&serde_json::json!("analyzed")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        poll_count.load(Ordering::Relaxed),
+        2,
+        "the worker that queued behind the poll must reuse its idle confirmation instead of polling again"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn permanent_jobs_failure_disables_the_wait_and_analysis_proceeds() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const OTHER_ID: &str = "11111111-1111-4111-8111-111111111111";
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let png = test_png();
+
+    let mock = Router::new()
+        .route(
+            "/api/jobs",
+            get({
+                let poll_log = Arc::clone(&poll_count);
+                move || {
+                    let per_request = Arc::clone(&poll_log);
+                    async move {
+                        per_request.fetch_add(1, Ordering::Relaxed);
+                        StatusCode::FORBIDDEN
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/assets/{id}/thumbnail",
+            get(move || {
+                let thumbnail = png.clone();
+                async move { thumbnail }
+            }),
+        )
+        .route(
+            "/api/assets/{id}",
+            get(|Path(id): Path<Uuid>| async move {
+                Json(serde_json::json!({"id": id, "exifInfo": {}}))
+            })
+            .put(|| async { StatusCode::OK }),
+        );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let app = router(state(
+        &base,
+        &[
+            "--wait-for-smart-search",
+            "--smart-search-poll-interval",
+            "1",
+            "--max-concurrent",
+            "2",
+        ],
+    ));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID, OTHER_ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    for pointer in ["/results/0/status", "/results/1/status"] {
+        assert_eq!(
+            body.pointer(pointer),
+            Some(&serde_json::json!("analyzed")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        poll_count.load(Ordering::Relaxed),
+        1,
+        "a permanent jobs failure must disable the wait instead of polling again"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn transient_jobs_errors_are_retried_until_the_queue_is_idle() {
+    use axum::response::IntoResponse as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let png = test_png();
+
+    let mock = Router::new()
+        .route(
+            "/api/jobs",
+            get({
+                let poll_log = Arc::clone(&poll_count);
+                move || {
+                    let per_request = Arc::clone(&poll_log);
+                    async move {
+                        // The first two polls fail transiently, the third reports an idle queue.
+                        let poll = per_request.fetch_add(1, Ordering::Relaxed);
+                        if poll < 2 {
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        } else {
+                            Json(serde_json::json!({
+                                "smartSearch": {
+                                    "jobCounts": {"active": 0_u64, "waiting": 0_u64}
+                                }
+                            }))
+                            .into_response()
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/assets/{id}/thumbnail",
+            get(move || {
+                let thumbnail = png.clone();
+                async move { thumbnail }
+            }),
+        )
+        .route(
+            "/api/assets/{id}",
+            get(|Path(id): Path<Uuid>| async move {
+                Json(serde_json::json!({"id": id, "exifInfo": {}}))
+            })
+            .put(|| async { StatusCode::OK }),
+        );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let app = router(state(
+        &base,
+        &[
+            "--wait-for-smart-search",
+            "--smart-search-poll-interval",
+            "1",
+        ],
+    ));
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    assert_eq!(
+        body.pointer("/results/0/status"),
+        Some(&serde_json::json!("analyzed")),
+        "{body}"
+    );
+    assert_eq!(
+        poll_count.load(Ordering::Relaxed),
+        3,
+        "transient jobs failures must be retried until the queue is idle"
+    );
     server.abort();
 }

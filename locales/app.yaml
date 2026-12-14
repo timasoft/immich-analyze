@@ -155,6 +155,9 @@ monitor.description_updated:
   ru: " Описание обновлено для: %{asset_id}"
 
 # Wait for Immich
+main.wait_for_smart_search:
+  en: " Analysis pauses while Immich Smart Search is busy"
+  ru: " Анализ приостанавливается, пока Smart Search в Immich занят"
 main.waiting_for_immich:
   en: " Waiting for Immich to become available (timeout: %{timeout}s)..."
   ru: " Ожидание доступности Immich (таймаут: %{timeout}с)..."
@@ -191,6 +194,9 @@ error.http_error_with_details_for_test_completion:
 error.http_error_with_details_for_asset:
   en: " HTTP error %{status} for asset %{asset_id}. Response: %{response}"
   ru: " HTTP ошибка %{status} для ассета %{asset_id}. Ответ: %{response}"
+error.http_error_with_details_for_jobs:
+  en: " HTTP error %{status} for jobs status. Response: %{response}"
+  ru: " HTTP ошибка %{status} для статуса задач. Ответ: %{response}"
 error.empty_response:
   en: " Model returned empty description for asset %{asset_id}"
   ru: " Модель вернула пустое описание для ассета %{asset_id}"
@@ -206,6 +212,9 @@ error.json_parsing_with_details_for_test_completion:
 error.json_parsing_with_details_for_asset:
   en: " JSON parsing error for %{asset_id}: %{error}"
   ru: " Ошибка парсинга JSON для %{asset_id}: %{error}"
+error.json_parsing_with_details_for_jobs:
+  en: " JSON parsing error for jobs status: %{error}"
+  ru: " Ошибка парсинга JSON для статуса задач: %{error}"
 error.critical_processing_error:
   en: " Critical processing error for %{asset_id}"
   ru: " Критическая ошибка обработки %{asset_id}"

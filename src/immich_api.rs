@@ -1,13 +1,21 @@
 use crate::{
     args::ThumbnailSize,
     error::{AnalysisError, Subject},
+    health::{mark_activity, sleep_with_activity},
     utils::{default_headers, format_error_chain},
 };
 use bytes::Bytes;
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
@@ -119,6 +127,30 @@ struct AssetSearchResult {
     next_page: Option<String>,
 }
 
+/// Response of `GET /api/jobs`; only the Smart Search queue is read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobsStatus {
+    pub smart_search: JobQueueStatus,
+}
+
+/// Status of one Immich job queue.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobQueueStatus {
+    pub job_counts: JobCounts,
+}
+
+/// Number of jobs in each state for one queue.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCounts {
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default)]
+    pub waiting: u64,
+}
+
 /// Provider for accessing Immich data via the REST API.
 /// Supports multiple API keys for multi-user setups.
 #[derive(Clone)]
@@ -127,6 +159,12 @@ pub struct ApiProvider {
     clients: Vec<Client>,
     /// Base URL of the Immich server (e.g., "<https://immich.example.com>")
     base_url: Url,
+    /// Serializes Smart Search status polling across concurrent users of this provider
+    smart_search_wait: Arc<Mutex<()>>,
+    /// Incremented whenever a status poll finds the queue idle
+    smart_search_idle_epoch: Arc<AtomicU64>,
+    /// Set once a permanent jobs-status failure disables the wait for this run
+    smart_search_disabled: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ApiProvider {
@@ -134,7 +172,7 @@ impl std::fmt::Debug for ApiProvider {
         f.debug_struct("ApiProvider")
             .field("base_url", &self.base_url)
             .field("clients", &format!("{} clients", self.clients.len()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -181,7 +219,13 @@ impl ApiProvider {
             });
         }
 
-        Ok(Self { clients, base_url })
+        Ok(Self {
+            clients,
+            base_url,
+            smart_search_wait: Arc::new(Mutex::new(())),
+            smart_search_idle_epoch: Arc::new(AtomicU64::new(0)),
+            smart_search_disabled: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     /// Waits for the Immich server to become reachable by pinging `/api/server/ping`.
@@ -266,6 +310,134 @@ impl ApiProvider {
 
             info!("Attempt {attempt}, retrying in {retry_interval}s (last error: {last_err})");
             tokio::time::sleep(Duration::from_secs(retry_interval)).await;
+        }
+    }
+
+    /// Reports whether Immich's Smart Search queue is idle (nothing waiting or running).
+    ///
+    /// Calls `GET /api/jobs` (requires `job.read` permission).
+    ///
+    /// # Errors
+    /// Returns [`AnalysisError::InvalidConfig`] when the jobs URL cannot be built,
+    /// [`AnalysisError::HttpError`] or [`AnalysisError::HttpClientError`] when the request fails,
+    /// and [`AnalysisError::JsonParsing`] when the response is not a jobs payload.
+    pub async fn smart_search_idle(&self) -> Result<bool, AnalysisError> {
+        let url = self
+            .base_url
+            .join("/api/jobs")
+            .map_err(|err| AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            })?;
+
+        let mut last_error = None;
+        for client in &self.clients {
+            match client.get(url.clone()).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<JobsStatus>().await {
+                    Ok(jobs) => {
+                        let counts = jobs.smart_search.job_counts;
+                        return Ok(counts.waiting == 0 && counts.active == 0);
+                    }
+                    Err(err) => {
+                        last_error = Some(AnalysisError::JsonParsing {
+                            subject: Subject::Jobs,
+                            error: format_error_chain(&err),
+                        });
+                    }
+                },
+                Ok(resp) => {
+                    last_error = Some(AnalysisError::HttpError {
+                        status: resp.status(),
+                        subject: Subject::Jobs,
+                        response: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                Err(err) => {
+                    last_error = Some(AnalysisError::HttpClientError {
+                        asset_id: None,
+                        error: format_error_chain(&err),
+                    });
+                }
+            }
+        }
+
+        Err(
+            last_error.unwrap_or_else(|| AnalysisError::HttpClientError {
+                asset_id: None,
+                error: "No API keys available".to_owned(),
+            }),
+        )
+    }
+
+    /// Blocks until Immich's Smart Search queue is idle.
+    ///
+    /// Keeps reporting health while it waits, so a long wait is not mistaken for a hung process.
+    /// Emits a progress log with the elapsed time every `progress_log_interval_secs` seconds;
+    /// `0` disables progress logging.
+    ///
+    /// Waiters sharing this provider queue behind one another: the first one polls the queue, and
+    /// a waiter that queued up in the meantime reuses an idle confirmation made while it waited.
+    ///
+    /// A permanent failure (for example a missing `job.read` permission) disables the wait for the
+    /// rest of the run instead of blocking analysis forever.
+    pub async fn wait_for_smart_search_idle(
+        &self,
+        poll_interval_secs: u64,
+        progress_log_interval_secs: u64,
+    ) {
+        let epoch = self.smart_search_idle_epoch.load(Ordering::Acquire);
+        let _wait_guard = self.smart_search_wait.lock().await;
+        if self.smart_search_disabled.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.smart_search_idle_epoch.load(Ordering::Acquire) != epoch {
+            // Another waiter confirmed the queue was idle while this call was queued.
+            return;
+        }
+        let progress_log_interval = Duration::from_secs(progress_log_interval_secs);
+        let started = Instant::now();
+        let mut last_progress_log = Duration::ZERO;
+        let mut saw_busy = false;
+        loop {
+            match self.smart_search_idle().await {
+                Ok(true) => {
+                    self.smart_search_idle_epoch.fetch_add(1, Ordering::Release);
+                    if saw_busy {
+                        info!(
+                            "Immich Smart Search is idle after {}s; resuming analysis",
+                            started.elapsed().as_secs()
+                        );
+                    }
+                    return;
+                }
+                Ok(false) => {
+                    saw_busy = true;
+                    debug!("Immich Smart Search is busy; pausing analysis");
+                }
+                Err(err) if err.is_retryable() => warn!(
+                    "Could not read Immich Smart Search status: {}",
+                    err.user_message()
+                ),
+                Err(err) => {
+                    error!(
+                        "Cannot read Immich Smart Search status ({}); continuing without waiting",
+                        err.user_message()
+                    );
+                    self.smart_search_disabled.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
+            mark_activity();
+            let waited = started.elapsed();
+            if progress_log_interval_secs > 0
+                && waited.saturating_sub(last_progress_log) >= progress_log_interval
+            {
+                info!(
+                    "Still waiting for Immich Smart Search to go idle ({}s elapsed)",
+                    waited.as_secs()
+                );
+                last_progress_log = waited;
+            }
+            sleep_with_activity(Duration::from_secs(poll_interval_secs)).await;
         }
     }
 

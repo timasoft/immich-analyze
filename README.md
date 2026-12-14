@@ -184,6 +184,9 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_MAX_RETRIES` | Maximum retry attempts (0 = infinite) | `0` |
 | `IMMICH_ANALYZE_RETRY_DELAY_SECONDS` | Delay between retry cycles in seconds | `5` |
 | `IMMICH_ANALYZE_HEALTH_PORT` | Port for health check HTTP server (0 to disable) | `3000` |
+| `IMMICH_ANALYZE_WAIT_FOR_SMART_SEARCH` | Pause analysis while Immich's Smart Search queue has waiting or active jobs. Useful when Immich's machine learning and the AI backend share one GPU. Requires an API key with `job.read` permission | `false` |
+| `IMMICH_ANALYZE_SMART_SEARCH_POLL_INTERVAL` | Interval in seconds between Immich Smart Search status checks while analysis is paused | `60` |
+| `IMMICH_ANALYZE_SMART_SEARCH_PROGRESS_LOG_INTERVAL` | Interval in seconds between progress log messages while waiting for Immich Smart Search to go idle (0 to disable) | `300` |
 | `IMMICH_ANALYZE_WAIT_FOR_IMMICH` | Wait for Immich to become available on startup | `true` |
 | `IMMICH_ANALYZE_WAIT_TIMEOUT` | Maximum time in seconds to wait for Immich (0 = no limit) | `120` |
 | `IMMICH_ANALYZE_WAIT_RETRY_INTERVAL` | Interval in seconds between retry attempts when waiting | `5` |
@@ -262,6 +265,12 @@ Options:
           Disable final output with analysis results and statistics after batch processing
       --no-wait-for-immich
           Disable waiting for Immich to become available on startup
+      --wait-for-smart-search
+          Pause analysis while Immich's Smart Search queue has waiting or active jobs (useful when Immich's machine learning and the AI backend share one GPU)
+      --smart-search-poll-interval <SMART_SEARCH_POLL_INTERVAL>
+          Interval in seconds between Immich Smart Search status checks while analysis is paused [default: 60]
+      --smart-search-progress-log-interval <SMART_SEARCH_PROGRESS_LOG_INTERVAL>
+          Interval in seconds between progress log messages while waiting for Immich Smart Search to go idle (0 to disable) [default: 300]
       --wait-timeout <WAIT_TIMEOUT>
           Maximum time in seconds to wait for Immich to become available (0 = no limit) [default: 120]
       --wait-retry-interval <WAIT_RETRY_INTERVAL>
@@ -392,6 +401,7 @@ The application integrates with your Immich instance by analyzing preview images
 - **Monitor Mode** (`--monitor`): Automatically process new images as they're added to Immich.
 - **API Mode** (`--api`): Process assets submitted to `POST /analyze` on demand.
 - **Combinations**: Pass any combination of the three flags. For example, `--batch --monitor` processes existing images in the background while monitoring for new additions, and `--api --batch --monitor` runs all three modes together. The deprecated hidden `--combined` flag is an alias for `--batch --monitor`.
+- **Smart Search cooperation**: With `--wait-for-smart-search`, each analysis waits until Immich's `smartSearch` queue has no waiting or active jobs before downloading the thumbnail.
 
 ### Immich API
 - Uses Immich REST API for all data operations
@@ -409,8 +419,9 @@ The API key used must have the following permissions enabled in the Immich admin
 | `/api/assets/{id}/thumbnail` | GET    | `asset.view` (+ `asset.download` on `fullsize`) | Download thumbnail images for AI analysis   |
 | `/api/assets/{id}`           | PUT    | `asset.update`                                  | Write generated descriptions back to assets |
 | `/api/assets/{id}`           | GET    | `asset.read`                                    | Check asset existence and read metadata     |
+| `/api/jobs`                  | GET    | `job.read`                                      | Read Smart Search queue status when enabled |
 
-> **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled.
+> **Note**: Ensure all three permissions (`asset.read`, `asset.view`, `asset.update`) are enabled. `job.read` is additionally required for `--wait-for-smart-search`.
 
 ### Core Features
 - Automatic retry logic with multiple AI service hosts and automatic failover

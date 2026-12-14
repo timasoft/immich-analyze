@@ -292,6 +292,16 @@ async fn handle_api_poll(
                     tokio::spawn(async move {
                         rust_i18n::set_locale(&config_clone.lang);
 
+                        if config_clone.wait_for_smart_search {
+                            bg_ctx_clone
+                                .immich_api_provider
+                                .wait_for_smart_search_idle(
+                                    config_clone.smart_search_poll_interval,
+                                    config_clone.smart_search_progress_log_interval,
+                                )
+                                .await;
+                        }
+
                         let thumbnail_data = match bg_ctx_clone
                             .immich_api_provider
                             .get_thumbnail_bytes(&asset_id, config_clone.thumbnail_size)
