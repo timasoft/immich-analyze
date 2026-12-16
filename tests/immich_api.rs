@@ -1,11 +1,38 @@
-//! Tests for [`immich_analyze::immich_api`]: provider configuration and the deserialization of the
-//! Immich REST payloads. The HTTP round trips are deliberately not covered — they would require a
-//! mock server.
+//! Tests for [`immich_analyze::immich_api`]: provider configuration, the deserialization of the
+//! Immich REST payloads, and the multi-key existence check against a mock Immich server.
 
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 use immich_analyze::{
     error::AnalysisError,
     immich_api::{ApiProvider, AssetMetadata, AssetResponse},
 };
+use uuid::Uuid;
+
+const ASSET_ID: &str = "5a3f2b1c-0000-4000-8000-000000000001";
+
+/// Serves `routes` on an ephemeral port, returning the base URL and the server task handle.
+async fn spawn_mock_immich(routes: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, routes).await.expect("mock server");
+    });
+    (base, server)
+}
+
+fn provider_with_keys(base: &str, keys: &[&str]) -> ApiProvider {
+    ApiProvider::new(
+        base,
+        &keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
+    )
+    .expect("provider")
+}
 
 const FULL_METADATA: &str = r#"{
     "originalFileName": "IMG_0001.HEIC",
@@ -180,4 +207,101 @@ fn assets_without_exif_data_parse_without_exif_info() {
 #[test]
 fn asset_payloads_without_an_id_are_rejected() {
     assert!(serde_json::from_str::<AssetResponse>(r#"{"exifInfo": null}"#).is_err());
+}
+
+#[tokio::test]
+async fn asset_owned_by_the_second_key_user_is_found() {
+    let mock = Router::new().route(
+        &format!("/api/assets/{ASSET_ID}"),
+        get(|headers: HeaderMap| async move {
+            match headers
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok())
+            {
+                Some("key-one") => StatusCode::NOT_FOUND,
+                Some("key-two") => StatusCode::OK,
+                _ => StatusCode::UNAUTHORIZED,
+            }
+        }),
+    );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let provider = provider_with_keys(&base, &["key-one", "key-two"]);
+
+    assert!(
+        provider
+            .asset_exists(&Uuid::parse_str(ASSET_ID).expect("uuid"))
+            .await
+            .expect("existence check"),
+        "the second key sees the asset, so it exists"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn asset_missing_for_every_key_is_reported_as_missing() {
+    let mock = Router::new().route(
+        &format!("/api/assets/{ASSET_ID}"),
+        get(|| async { StatusCode::NOT_FOUND }),
+    );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let provider = provider_with_keys(&base, &["key-one", "key-two"]);
+
+    assert!(
+        !provider
+            .asset_exists(&Uuid::parse_str(ASSET_ID).expect("uuid"))
+            .await
+            .expect("existence check"),
+        "every key agrees the asset is gone"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn asset_missing_when_a_key_returns_400_not_found() {
+    let mock = Router::new().route(
+        &format!("/api/assets/{ASSET_ID}"),
+        get(|| async { (StatusCode::BAD_REQUEST, "Not found") }),
+    );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let provider = provider_with_keys(&base, &["key-one"]);
+
+    assert!(
+        !provider
+            .asset_exists(&Uuid::parse_str(ASSET_ID).expect("uuid"))
+            .await
+            .expect("existence check"),
+        "a 400 with a 'Not found' body means the asset is gone"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn ambiguous_failures_assume_the_asset_exists() {
+    let mock = Router::new().route(
+        &format!("/api/assets/{ASSET_ID}"),
+        get(|headers: HeaderMap| async move {
+            match headers
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok())
+            {
+                Some("key-one") => StatusCode::NOT_FOUND,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        }),
+    );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let provider = provider_with_keys(&base, &["key-one", "key-two"]);
+
+    assert!(
+        provider
+            .asset_exists(&Uuid::parse_str(ASSET_ID).expect("uuid"))
+            .await
+            .expect("existence check"),
+        "an ambiguous answer must not skip a valid asset"
+    );
+
+    server.abort();
 }
