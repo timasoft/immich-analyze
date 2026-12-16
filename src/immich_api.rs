@@ -835,8 +835,10 @@ impl ApiProvider {
     /// * `asset_id` - UUID of the asset
     ///
     /// # Returns
-    /// `true` if the asset exists (200 response), `false` if not found (400/404 with "Not found" message).
-    /// Defaults to `true` if all keys fail (conservative: let the write fail instead of skipping a valid asset).
+    /// `true` if the asset exists (200 response from any key), `false` only
+    /// when every key reports not-found (404, or 400 with "Not found" message).
+    /// Defaults to `true` if any key fails ambiguously (conservative:
+    /// let the write fail instead of skipping a valid asset).
     ///
     /// # Errors
     /// Returns [`AnalysisError::InvalidConfig`] when the asset URL cannot be built;
@@ -849,6 +851,7 @@ impl ApiProvider {
                 error: format_error_chain(&err),
             })?;
 
+        let mut all_not_found = true;
         for client in &self.clients {
             let response = client.get(url.clone()).send().await;
 
@@ -856,21 +859,25 @@ impl ApiProvider {
                 Ok(resp) if resp.status().is_success() => return Ok(true),
                 Ok(resp) => {
                     let status = resp.status();
-                    if status == StatusCode::NOT_FOUND {
-                        return Ok(false);
-                    }
-                    if status == StatusCode::BAD_REQUEST
-                        && let Ok(body) = resp.text().await
-                        && body.contains("Not found")
-                    {
-                        return Ok(false);
+                    let is_not_found = status == StatusCode::NOT_FOUND
+                        || (status == StatusCode::BAD_REQUEST
+                            && resp
+                                .text()
+                                .await
+                                .is_ok_and(|body| body.contains("Not found")));
+                    if !is_not_found {
+                        all_not_found = false;
                     }
                 }
-                Err(_) => {}
+                Err(_) => all_not_found = false,
             }
         }
 
-        warn!("All API clients failed to check asset {asset_id}, assuming it exists");
+        if all_not_found {
+            return Ok(false);
+        }
+
+        warn!("Could not confirm asset {asset_id} is missing; assuming it exists");
         Ok(true)
     }
 
