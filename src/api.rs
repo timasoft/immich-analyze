@@ -2,12 +2,11 @@
 
 use crate::{
     args::Args,
-    asset_processing::process_assets_concurrently,
-    error::AnalysisError,
+    error::{AnalysisError, SubmitError},
     health,
-    host_manager::HostManager,
-    immich_api::{ApiProvider, AssetRef},
+    immich_api::AssetRef,
     progress::Indicator,
+    runner::Runner,
     utils::shutdown_signal,
 };
 use axum::{
@@ -26,45 +25,18 @@ use axum_extra::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::Mutex;
-#[cfg(feature = "test")]
-use tokio::sync::MutexGuard;
 use uuid::Uuid;
 
 pub struct State {
     args: Args,
-    provider: Arc<ApiProvider>,
-    locale: String,
-    hosts: Arc<HostManager>,
-    // Only one batch runs at a time, keeping max_concurrent global and preventing
-    // overlapping requests from racing to overwrite the same description.
-    processing: Mutex<()>,
+    runner: Runner,
 }
 
 impl State {
     /// Builds the shared state used to serve API requests.
     #[must_use]
-    pub fn new(
-        args: Args,
-        provider: Arc<ApiProvider>,
-        locale: String,
-        hosts: Arc<HostManager>,
-    ) -> Self {
-        Self {
-            args,
-            provider,
-            locale,
-            hosts,
-            processing: Mutex::new(()),
-        }
-    }
-
-    /// Test-only: holds the batch lock until the returned guard is dropped,
-    /// simulating a running batch so backpressure can be observed.
-    #[cfg(feature = "test")]
-    #[doc(hidden)]
-    pub async fn hold_batch(&self) -> MutexGuard<'_, ()> {
-        self.processing.lock().await
+    pub const fn new(args: Args, runner: Runner) -> Self {
+        Self { args, runner }
     }
 }
 
@@ -88,7 +60,7 @@ enum AssetStatus {
 
 #[derive(Serialize)]
 struct AssetResult {
-    asset_id: String,
+    asset_id: Uuid,
     status: AssetStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -199,45 +171,47 @@ async fn analyze(
     let Json(request) =
         payload.map_err(|rejection| error(rejection.status(), &rejection.body_text()))?;
     let assets = request.into_assets(state.args.api_max_assets)?;
-    let _guard = state.processing.try_lock().map_err(|_| {
-        error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Another batch is running; retry later",
-        )
-    })?;
-    let progress = Arc::new(Mutex::new(Indicator::new(
+    let progress = Indicator::new(
         assets.len() as u64,
         &rust_i18n::t!("progress.api_analysis_complete"),
-    )));
-    let results = process_assets_concurrently(
-        assets,
-        &state.provider,
-        &state.args,
-        &state.locale,
-        progress,
-        Arc::clone(&state.hosts),
-    )
-    .await
-    .into_iter()
-    .map(|(asset_id, result)| match result {
-        Ok(analysis) => AssetResult {
-            asset_id,
-            status: AssetStatus::Analyzed,
-            description: Some(analysis.description),
-            error: None,
-        },
-        Err(err) => AssetResult {
-            asset_id,
-            status: match &err {
-                AnalysisError::AlreadyProcessed { .. } => AssetStatus::Skipped,
-                AnalysisError::PermanentlyRejected { .. } => AssetStatus::Blocked,
-                _ => AssetStatus::Error,
+    );
+    let results = state
+        .runner
+        .try_analyze_batch(assets, progress)
+        .await
+        .map_err(|err| {
+            let status = match err {
+                SubmitError::QueueFull => StatusCode::TOO_MANY_REQUESTS,
+                SubmitError::WorkerStopped => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            error(status, &err.user_message())
+        })?
+        .into_iter()
+        .map(|(asset_id, result)| match result {
+            Ok(Ok(analysis)) => AssetResult {
+                asset_id,
+                status: AssetStatus::Analyzed,
+                description: Some(analysis.description),
+                error: None,
             },
-            description: None,
-            error: Some(err.user_message()),
-        },
-    })
-    .collect::<Vec<_>>();
+            Ok(Err(err)) => AssetResult {
+                asset_id,
+                status: match &err {
+                    AnalysisError::AlreadyProcessed { .. } => AssetStatus::Skipped,
+                    AnalysisError::PermanentlyRejected { .. } => AssetStatus::Blocked,
+                    _ => AssetStatus::Error,
+                },
+                description: None,
+                error: Some(err.user_message()),
+            },
+            Err(err) => AssetResult {
+                asset_id,
+                status: AssetStatus::Error,
+                description: None,
+                error: Some(err.user_message()),
+            },
+        })
+        .collect::<Vec<_>>();
     Ok(Json(serde_json::json!({"results": results})))
 }
 
@@ -262,16 +236,11 @@ pub fn router(state: Arc<State>) -> Router {
 ///
 /// # Errors
 /// Returns an error if the HTTP listener cannot be bound or served.
-pub async fn run(
-    args: Args,
-    provider: Arc<ApiProvider>,
-    locale: String,
-    hosts: Arc<HostManager>,
-) -> Result<(), std::io::Error> {
+pub async fn run(args: Args, runner: Runner) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(args.api_bind).await?;
     log::info!("API server listening on {}", listener.local_addr()?);
     health::mark_api_ready();
-    let state = Arc::new(State::new(args, provider, locale, hosts));
+    let state = Arc::new(State::new(args, runner));
     let result = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown_signal())
         .await;

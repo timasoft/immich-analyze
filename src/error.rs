@@ -24,6 +24,31 @@ impl Display for Subject {
     }
 }
 
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "an error type in the `error` module reads better with the `Error` suffix"
+)]
+pub enum SubmitError {
+    /// The bounded job queue is full.
+    #[error("job queue is full")]
+    QueueFull,
+    /// The worker is no longer running.
+    #[error("worker is not running")]
+    WorkerStopped,
+}
+
+impl SubmitError {
+    /// Returns a user-facing localized error message.
+    #[must_use]
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::QueueFull => rust_i18n::t!("error.job_queue_full").to_string(),
+            Self::WorkerStopped => rust_i18n::t!("error.worker_stopped").to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[expect(
     clippy::module_name_repetitions,

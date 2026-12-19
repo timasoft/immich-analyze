@@ -39,6 +39,7 @@ Reference for environment variables, command line arguments, and behavior settin
 | `IMMICH_ANALYZE_THUMBNAIL_SIZE` | Which Immich thumbnail rendition to analyze: `preview` (higher resolution, slower), `thumbnail` (lower resolution, faster) or `fullsize` (highest resolution, slowest) | `preview` |
 | `IMMICH_ANALYZE_MAX_IMAGE_SIZE` | Downscale images whose longest edge exceeds this many pixels before sending them to the AI service (preserves aspect ratio). `0` disables downscaling | `0` |
 | `IMMICH_ANALYZE_MAX_CONCURRENT` | Max concurrent AI requests | `4` |
+| `IMMICH_ANALYZE_QUEUE_CAPACITY` | Max jobs queued for the shared worker (`0` = unbounded); API requests that do not fit receive HTTP 429 | `100` |
 | `IMMICH_ANALYZE_UNAVAILABLE_DURATION` | Host availability check interval in seconds | `60` |
 | `IMMICH_ANALYZE_TIMEOUT` | AI request timeout in seconds | `300` |
 | `IMMICH_ANALYZE_DISABLE_AI_WRAPPER` | If true, disable `[AI]...[/AI]` wrapper, storing description as plain text. Incompatible with `--preserve-human`. When combined with `missing-ai` overwrite policy, every asset will be re-analyzed (no `[AI]` tag to detect) | `false` |
@@ -107,6 +108,8 @@ Options:
           Disable the startup model existence check against the configured AI hosts
       --max-concurrent <MAX_CONCURRENT>
           Maximum number of concurrent requests [default: 4]
+      --queue-capacity <QUEUE_CAPACITY>
+          Maximum number of jobs queued for the shared worker (0 = unbounded). API requests that do not fit return 429 [default: 100]
       --unavailable-duration <UNAVAILABLE_DURATION>
           Host availability check interval in seconds [default: 60]
       --timeout <TIMEOUT>

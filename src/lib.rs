@@ -11,17 +11,16 @@
 //! failover between hosts and retries; [`utils::build_final_description`], which merges the answer
 //! with any human-written text; and [`immich_api::ApiProvider`], which writes the result back.
 //!
-//! The main entry points are [`asset_processing::process_assets_concurrently`] for batches and
-//! [`monitor::run`] for watching newly added assets; [`args::Args`] holds the configuration for
-//! both.
+//! The main entry points are [`runner::Runner`], the single worker shared by batch, monitor and
+//! API modes, and [`monitor::run`] for watching newly added assets; [`args::Args`] holds the
+//! configuration for all of them.
 //!
 //! All modules are public so the individual pieces can be reused, but treat everything below the
 //! entry points as internal: those APIs may change in any release without a major version bump.
 
 pub mod api;
 pub mod args;
-pub mod asset_processing;
-pub mod config;
+pub mod batch;
 pub mod error;
 pub mod health;
 pub mod host_manager;
@@ -29,6 +28,7 @@ pub mod immich_api;
 pub mod monitor;
 pub mod progress;
 pub mod prompt_enricher;
+pub mod runner;
 pub mod utils;
 
 rust_i18n::i18n!("locales", fallback = "en");

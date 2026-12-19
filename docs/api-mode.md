@@ -55,9 +55,9 @@ Descriptions follow the existing overwrite policy: already-described assets are 
 
 Requests accept at most `--api-max-assets` references (default 100; `IMMICH_ANALYZE_API_MAX_ASSETS` with Docker) and a JSON body of at most `--api-max-body-size` bytes (default 65536, i.e. 64 KiB; `IMMICH_ANALYZE_API_MAX_BODY_SIZE` with Docker); either limit is disabled when set to 0. Duplicates within a request are processed once. Invalid payloads are rejected before processing begins.
 
-Combining modes does not coordinate work between pipelines. Each pipeline tracks its own in-flight assets; batch and API each apply `MAX_CONCURRENT` independently, and monitor has no equivalent cap. An asset submitted through the API while batch or monitor is processing it can therefore be analyzed and written twice, and running multiple modes can push AI concurrency above a single mode's limit. Only combine modes when that overlap is acceptable, or route work through a single mode.
+All modes share one processing worker with a single `MAX_CONCURRENT` limit. Work is submitted to the worker over a queue; `--queue-capacity` caps how many jobs may wait in that queue (default 100; `0` means unbounded; `IMMICH_ANALYZE_QUEUE_CAPACITY` with Docker). The worker still starts up to `MAX_CONCURRENT` jobs, so size the queue with that in mind. Batch submissions wait for queue capacity.
 
-Only one API request batch runs at a time, with the usual `MAX_CONCURRENT` setting controlling concurrency within it. A concurrent request receives HTTP 429 and should be retried later. Missing/incorrect tokens receive HTTP 401.
+An API request whose assets do not all fit into the available queue receives HTTP 429 and should be retried later. Missing/incorrect tokens receive HTTP 401.
 
 Use finite `IMMICH_ANALYZE_MAX_RETRIES` (for example `3`) for bounded AI retry cycles, and allow enough time in any client/reverse-proxy timeout for the batch to finish. There is no persistent job queue; interrupted requests can be resubmitted using the existing overwrite policy.
 

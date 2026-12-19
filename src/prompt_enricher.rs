@@ -1,4 +1,4 @@
-use crate::config::ProcessingContext;
+use crate::immich_api::ApiProvider;
 use chrono::{Datelike as _, NaiveDate};
 use log::warn;
 use uuid::Uuid;
@@ -270,14 +270,16 @@ fn calculate_age(birth_date: Option<&str>, photo_date: Option<&str>) -> Option<u
 }
 
 pub async fn enrich_prompt_if_needed(
-    ctx: &ProcessingContext<'_>,
+    immich_api_provider: &ApiProvider,
+    prompt: &str,
+    enrich_prompt: bool,
     asset_id: &Uuid,
 ) -> Option<String> {
-    if !ctx.enrich_prompt {
+    if !enrich_prompt {
         return None;
     }
 
-    match ctx.immich_api_provider.get_asset_metadata(asset_id).await {
+    match immich_api_provider.get_asset_metadata(asset_id).await {
         Ok(metadata) => {
             let photo_date = metadata
                 .local_date_time
@@ -302,7 +304,7 @@ pub async fn enrich_prompt_if_needed(
             let tag_values: Vec<String> =
                 metadata.tags.iter().map(|tag| tag.value.clone()).collect();
 
-            let mut context = PromptContext::new(ctx.prompt)
+            let mut context = PromptContext::new(prompt)
                 .with_file_info(metadata.original_file_name, metadata.r#type)
                 .with_people(people_with_ages)
                 .with_tags(tag_values)

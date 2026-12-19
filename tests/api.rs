@@ -15,6 +15,7 @@ use immich_analyze::{
     args::Args,
     host_manager::HostManager,
     immich_api::ApiProvider,
+    runner::Runner,
 };
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
@@ -49,12 +50,9 @@ fn state(base: &str, extra_args: &[&str]) -> Arc<State> {
         None,
         args.max_image_size,
     ));
-    Arc::new(State::new(
-        args,
-        Arc::new(ApiProvider::new(base, &["immich-key".to_owned()]).expect("provider")),
-        "en".to_owned(),
-        hosts,
-    ))
+    let provider = Arc::new(ApiProvider::new(base, &["immich-key".to_owned()]).expect("provider"));
+    let runner = Runner::spawn(args.clone(), provider, hosts);
+    Arc::new(State::new(args, runner))
 }
 
 async fn submit(app: Router, body: serde_json::Value, token: Option<&str>) -> Response {
@@ -204,9 +202,9 @@ async fn extractor_rejections_use_the_json_error_envelope() {
 }
 
 #[tokio::test]
-async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
-    // No server listens here: auth, health, validation and backpressure must
-    // all work without making an outbound request.
+async fn authorization_validation_and_health_do_not_contact_immich() {
+    // No server listens here: auth, health and validation must all work
+    // without making an outbound request.
     let state = state("http://127.0.0.1:1", &[]);
     let app = router(Arc::clone(&state));
     let body = serde_json::json!({"asset_ids": [ID]});
@@ -252,21 +250,71 @@ async fn authorization_validation_and_busy_batches_do_not_contact_immich() {
         .await
         .expect("health");
     assert_eq!(health.status(), StatusCode::OK);
-    let _guard = state.hold_batch().await;
     // Scheme parsing is case-insensitive and allows extra spaces (RFC 9110);
-    // reaching the batch lock proves authorization passed.
+    // reaching the worker proves authorization passed. The worker's Immich call
+    // fails against the closed port, which the API reports per asset.
     for auth in [
         "Bearer test-token",
         "bearer test-token",
         "BEARER test-token",
         "Bearer   test-token",
     ] {
-        assert_eq!(
-            submit(app.clone(), body.clone(), Some(auth)).await.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "{auth}"
-        );
+        let response = submit(app.clone(), body.clone(), Some(auth)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{auth}");
     }
+}
+
+#[tokio::test]
+async fn full_queue_rejects_requests_with_429() {
+    const OTHER_ID: &str = "11111111-1111-4111-8111-111111111111";
+    const THIRD_ID: &str = "22222222-2222-4222-8222-222222222222";
+    let png = test_png();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let hit = Arc::new(Mutex::new(Some(started_tx)));
+    let mock = Router::new().route(
+        "/api/assets/{id}/thumbnail",
+        get({
+            let hit_clone = Arc::clone(&hit);
+            move || {
+                let hit_handler = Arc::clone(&hit_clone);
+                let thumbnail = png.clone();
+                async move {
+                    let sender = hit_handler.lock().await.take();
+                    if let Some(tx) = sender {
+                        let _: Result<(), _> = tx.send(());
+                    }
+                    // Never respond so the single worker stays busy.
+                    std::future::pending::<()>().await;
+                    thumbnail
+                }
+            }
+        }),
+    );
+    let (base, server) = spawn_mock_immich(mock).await;
+    let app = router(state(
+        &base,
+        &["--queue-capacity", "3", "--max-concurrent", "1"],
+    ));
+
+    // One request fills the single in-flight slot and the queue behind it.
+    let pending = tokio::spawn(submit(
+        app.clone(),
+        serde_json::json!({"asset_ids": [ID, OTHER_ID, THIRD_ID]}),
+        Some("Bearer test-token"),
+    ));
+    started_rx.await.expect("worker started");
+
+    let response = submit(
+        app,
+        serde_json::json!({"asset_ids": [ID, OTHER_ID]}),
+        Some("Bearer test-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_json_error(response).await;
+
+    pending.abort();
+    server.abort();
 }
 
 #[tokio::test]
