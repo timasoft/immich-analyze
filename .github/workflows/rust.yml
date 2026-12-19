@@ -8,6 +8,8 @@ on:
       - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'flake.nix'
+      - 'flake.lock'
   pull_request:
     paths:
       - '**/*.rs'
@@ -15,6 +17,8 @@ on:
       - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'flake.nix'
+      - 'flake.lock'
   workflow_dispatch:
 
 jobs:
@@ -35,6 +39,9 @@ jobs:
 
       - name: Build release
         run: nix develop . --command cargo build --release --verbose
+
+      - name: Nix build
+        run: nix build .#default --print-build-logs
 
   test:
     runs-on: ubuntu-latest
