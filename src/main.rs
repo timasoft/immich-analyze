@@ -4,16 +4,13 @@ use clap::Parser as _;
 use immich_analyze::{
     api,
     args::{Args, Modes, OverwritePolicy},
-    asset_processing::{display_results, process_assets_concurrently},
-    config::MonitorConfig,
-    health,
+    batch, health,
     host_manager::HostManager,
     immich_api::ApiProvider,
     monitor,
-    progress::Indicator,
+    runner::Runner,
     utils::{
-        default_headers, determine_locale, format_error_chain, get_system_locale, shutdown_signal,
-        validate_args,
+        default_headers, determine_locale, format_error_chain, get_system_locale, validate_args,
     },
 };
 
@@ -117,14 +114,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     print_run_stats(&args);
 
-    let all_modes_succeeded = run_modes(
-        args,
-        immich_api_provider,
-        &final_locale,
-        host_manager,
-        modes,
-    )
-    .await;
+    let runner = Runner::spawn(
+        args.clone(),
+        Arc::clone(&immich_api_provider),
+        Arc::clone(&host_manager),
+    );
+
+    let all_modes_succeeded = run_modes(args, immich_api_provider, runner, modes).await;
 
     if !all_modes_succeeded {
         std::process::exit(1);
@@ -162,19 +158,12 @@ fn print_run_stats(args: &Args) {
 async fn run_modes(
     args: Args,
     immich_api_provider: Arc<ApiProvider>,
-    locale: &str,
-    host_manager: Arc<HostManager>,
+    runner: Runner,
     modes: Modes,
 ) -> bool {
     let batch_fut = async {
         if modes.batch
-            && let Err(err) = run_batch_mode(
-                &args,
-                &immich_api_provider,
-                locale,
-                Arc::clone(&host_manager),
-            )
-            .await
+            && let Err(err) = batch::run(&args, &immich_api_provider, runner.clone()).await
         {
             eprintln!(
                 "{}",
@@ -191,25 +180,13 @@ async fn run_modes(
 
     let monitor_fut = async {
         if modes.monitor {
-            run_monitor_mode(
-                &args,
-                Arc::clone(&immich_api_provider),
-                locale,
-                Arc::clone(&host_manager),
-            )
-            .await;
+            run_monitor_mode(&args, Arc::clone(&immich_api_provider), runner.clone()).await;
         }
     };
 
     let api_fut = async {
         if modes.api
-            && let Err(err) = api::run(
-                args.clone(),
-                Arc::clone(&immich_api_provider),
-                locale.to_owned(),
-                Arc::clone(&host_manager),
-            )
-            .await
+            && let Err(err) = api::run(args.clone(), runner.clone()).await
         {
             eprintln!(
                 "{}",
@@ -225,71 +202,7 @@ async fn run_modes(
     batch_ok && api_ok
 }
 
-async fn run_monitor_mode(
-    args: &Args,
-    immich_api_provider: Arc<ApiProvider>,
-    locale: &str,
-    host_manager: Arc<HostManager>,
-) {
+async fn run_monitor_mode(args: &Args, immich_api_provider: Arc<ApiProvider>, runner: Runner) {
     println!("{}", rust_i18n::t!("main.monitor_mode_activated"));
-    let monitor_config = MonitorConfig::from_args(args, locale);
-    monitor::run(
-        immich_api_provider,
-        &args.prompt,
-        &monitor_config,
-        host_manager,
-    )
-    .await;
-}
-
-async fn run_batch_mode(
-    args: &Args,
-    immich_api_provider: &ApiProvider,
-    locale: &str,
-    host_manager: Arc<HostManager>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", rust_i18n::t!("main.processing_existing_images"));
-
-    let shutdown = shutdown_signal();
-    tokio::pin!(shutdown);
-
-    let assets = tokio::select! {
-        assets = immich_api_provider.get_assets() => assets?,
-        () = &mut shutdown => {
-            println!("{}", rust_i18n::t!("main.batch_interrupted"));
-            return Ok(());
-        }
-    };
-
-    println!(
-        "{}",
-        rust_i18n::t!("main.images_to_process", count = assets.len().to_string())
-    );
-
-    let progress = Arc::new(tokio::sync::Mutex::new(Indicator::new(
-        assets.len() as u64,
-        &rust_i18n::t!("progress.processing_complete"),
-    )));
-
-    let results = tokio::select! {
-        results = process_assets_concurrently(
-            assets,
-            immich_api_provider,
-            args,
-            locale,
-            progress,
-            host_manager,
-        ) => results,
-        () = &mut shutdown => {
-            println!("{}", rust_i18n::t!("main.batch_interrupted"));
-            return Ok(());
-        }
-    };
-
-    if args.no_final_output {
-        println!("{}", rust_i18n::t!("main.asset_descriptions_updated"));
-    } else {
-        display_results(&results, args.max_concurrent > 1);
-    }
-    Ok(())
+    monitor::run(immich_api_provider, args.api_poll_interval, runner).await;
 }

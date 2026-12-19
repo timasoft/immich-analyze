@@ -133,6 +133,10 @@ if [[ "$IMMICH_ANALYZE_MAX_CONCURRENT" =~ ^[0-9]+$ ]]; then
     args+=("--max-concurrent" "$IMMICH_ANALYZE_MAX_CONCURRENT")
 fi
 
+if [[ "$IMMICH_ANALYZE_QUEUE_CAPACITY" =~ ^[0-9]+$ ]]; then
+    args+=("--queue-capacity" "$IMMICH_ANALYZE_QUEUE_CAPACITY")
+fi
+
 if [[ "$IMMICH_ANALYZE_UNAVAILABLE_DURATION" =~ ^[0-9]+$ ]]; then
     args+=("--unavailable-duration" "$IMMICH_ANALYZE_UNAVAILABLE_DURATION")
 fi

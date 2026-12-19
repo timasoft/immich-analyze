@@ -1,7 +1,6 @@
 use clap::Parser as _;
 use immich_analyze::{
     args::{Args, Interface, OverwritePolicy, ThumbnailSize},
-    config::MonitorConfig,
     utils::validate_args,
 };
 
@@ -30,6 +29,8 @@ fn explicit_values_override_defaults() {
         "42",
         "--max-concurrent",
         "8",
+        "--queue-capacity",
+        "25",
         "--max-image-size",
         "1024",
         "--max-retries",
@@ -48,6 +49,7 @@ fn explicit_values_override_defaults() {
     assert_eq!(args.thumbnail_size, ThumbnailSize::Thumbnail);
     assert_eq!(args.api_poll_interval, 42);
     assert_eq!(args.max_concurrent, 8);
+    assert_eq!(args.queue_capacity, 25);
     assert_eq!(args.max_image_size, 1024);
     assert_eq!(args.max_retries, 3);
     assert_eq!(args.model_name, "custom-model");
@@ -146,8 +148,10 @@ fn effective_modes_resolve_the_default_and_combined_alias() {
 }
 
 #[test]
-fn api_mode_requires_a_token_and_nonzero_concurrency() {
+fn api_mode_requires_a_token_and_all_modes_require_nonzero_concurrency() {
     assert!(validate_args(&parse(&["--api", "--api-token", ""])).is_err());
+    assert!(validate_args(&parse(&["--max-concurrent", "0"])).is_err());
+    assert!(validate_args(&parse(&["--monitor", "--max-concurrent", "0"])).is_err());
     assert!(
         validate_args(&parse(&[
             "--api",
@@ -228,44 +232,30 @@ fn validation_accepts_batch_and_monitor_together() {
 }
 
 #[test]
-fn monitor_config_is_derived_from_args() {
-    let args = parse(&[
-        "--monitor",
-        "--enrich-prompt",
-        "--preserve-human",
-        "--thumbnail-size",
-        "fullsize",
-        "--api-poll-interval",
-        "7",
-        "--wait-for-smart-search",
-        "--smart-search-poll-interval",
-        "15",
-        "--smart-search-progress-log-interval",
-        "30",
-        "-O",
-        "all",
-    ]);
-
-    let config = MonitorConfig::from_args(&args, "ru");
-
-    assert_eq!(config.lang, "ru");
-    assert_eq!(config.overwrite_policy, OverwritePolicy::All);
-    assert_eq!(config.api_poll_interval, 7);
-    assert!(config.enrich_prompt);
-    assert!(config.preserve_human);
-    assert!(!config.disable_ai_wrapper);
-    assert_eq!(config.thumbnail_size, ThumbnailSize::Fullsize);
-    assert!(config.wait_for_smart_search);
-    assert_eq!(config.smart_search_poll_interval, 15);
-    assert_eq!(config.smart_search_progress_log_interval, 30);
-}
-
-#[test]
-fn monitor_config_keeps_the_disabled_ai_wrapper_flag() {
-    let args = parse(&["--monitor", "--disable-ai-wrapper"]);
-
-    let config = MonitorConfig::from_args(&args, "en");
-
-    assert!(config.disable_ai_wrapper);
-    assert!(!config.preserve_human);
+fn queue_capacity_defaults_to_100_and_allows_unbounded_zero() {
+    assert_eq!(parse(&[]).queue_capacity, 100);
+    assert_eq!(parse(&["--queue-capacity", "0"]).queue_capacity, 0);
+    assert!(
+        validate_args(&parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--api-max-assets",
+            "10",
+            "--queue-capacity",
+            "5",
+        ]))
+        .is_ok()
+    );
+    assert!(
+        validate_args(&parse(&[
+            "--api",
+            "--api-token",
+            "test-token",
+            "--queue-capacity",
+            "0",
+        ]))
+        .is_ok()
+    );
+    assert!(try_parse(&["--queue-capacity", "many"]).is_err());
 }

@@ -227,9 +227,15 @@ error.api_mode_failed:
 error.api_token_required:
   en: "API mode requires IMMICH_ANALYZE_API_TOKEN or --api-token"
   ru: "Режим API требует IMMICH_ANALYZE_API_TOKEN или --api-token"
-error.api_concurrency_zero:
-  en: "API mode requires --max-concurrent greater than zero"
-  ru: "Режим API требует --max-concurrent больше нуля"
+error.max_concurrent_zero:
+  en: "Processing requires --max-concurrent greater than zero"
+  ru: "Обработка требует --max-concurrent больше нуля"
+error.job_queue_full:
+  en: "Job queue is full"
+  ru: "Очередь заданий заполнена"
+error.worker_stopped:
+  en: "Analysis worker is not running"
+  ru: "Обработчик анализа не запущен"
 error.no_hosts_configured:
   en: " No AI service hosts are configured"
   ru: " Не настроены ИИ сервисы (хосты)"
@@ -239,6 +245,12 @@ warning.combined_deprecated:
 warning.disable_ai_wrapper_missing_ai:
   en: " --disable-ai-wrapper with --overwrite-policy missing-ai will re-analyze every asset (no [AI] tag to detect)"
   ru: " --disable-ai-wrapper с --overwrite-policy missing-ai будет каждый раз переанализировать все ассеты (нет тега [AI] для обнаружения)"
+warning.queue_capacity_below_api_max_assets:
+  en: "WARNING: --queue-capacity is %{capacity} but --api-max-assets allows up to %{max_assets} assets per request; API requests that do not fit will receive HTTP 429"
+  ru: "ВНИМАНИЕ: --queue-capacity равен %{capacity}, а --api-max-assets допускает до %{max_assets} ассетов на запрос; запросы API, которые не помещаются в очередь, будут получать HTTP 429"
+warning.queue_capacity_below_unlimited_api_max_assets:
+  en: "WARNING: --queue-capacity is %{capacity} but --api-max-assets is unlimited (0); API requests larger than the available queue will receive HTTP 429"
+  ru: "ВНИМАНИЕ: --queue-capacity равен %{capacity}, а --api-max-assets не ограничен (0); запросы API, превышающие доступную очередь, будут получать HTTP 429"
 error.all_hosts_unavailable:
   en: " All servers are unavailable. Cannot process image."
   ru: " Все серверы недоступны. Невозможно обработать изображение."

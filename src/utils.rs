@@ -326,10 +326,30 @@ pub fn validate_args(args: &crate::args::Args) -> Result<(), Box<dyn Error>> {
     {
         return Err(rust_i18n::t!("error.api_token_required").to_string().into());
     }
-    if args.api && args.max_concurrent == 0 {
-        return Err(rust_i18n::t!("error.api_concurrency_zero")
+    if args.max_concurrent == 0 {
+        return Err(rust_i18n::t!("error.max_concurrent_zero")
             .to_string()
             .into());
+    }
+    if args.api && args.queue_capacity > 0 {
+        if args.api_max_assets == 0 {
+            eprintln!(
+                "{}",
+                rust_i18n::t!(
+                    "warning.queue_capacity_below_unlimited_api_max_assets",
+                    capacity = args.queue_capacity.to_string()
+                )
+            );
+        } else if args.queue_capacity < args.api_max_assets {
+            eprintln!(
+                "{}",
+                rust_i18n::t!(
+                    "warning.queue_capacity_below_api_max_assets",
+                    capacity = args.queue_capacity.to_string(),
+                    max_assets = args.api_max_assets.to_string()
+                )
+            );
+        }
     }
     if args.combined {
         eprintln!("{}", rust_i18n::t!("warning.combined_deprecated"));

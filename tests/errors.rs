@@ -1,4 +1,4 @@
-use immich_analyze::error::{AnalysisError, Subject};
+use immich_analyze::error::{AnalysisError, Subject, SubmitError};
 use reqwest::StatusCode;
 use uuid::Uuid;
 
@@ -21,6 +21,17 @@ fn server_errors_and_rate_limits_are_retried_while_client_errors_are_not() {
     assert!(!retryable(StatusCode::UNAUTHORIZED));
     assert!(!retryable(StatusCode::FORBIDDEN));
     assert!(!retryable(StatusCode::NOT_FOUND));
+}
+
+#[test]
+fn submit_errors_have_user_messages() {
+    rust_i18n::set_locale("en");
+
+    assert_eq!(SubmitError::QueueFull.user_message(), "Job queue is full");
+    assert_eq!(
+        SubmitError::WorkerStopped.user_message(),
+        "Analysis worker is not running"
+    );
 }
 
 #[test]

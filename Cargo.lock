@@ -1331,7 +1331,6 @@ dependencies = [
  "env_logger",
  "futures",
  "image",
- "immich-analyze",
  "log",
  "regex",
  "reqwest",

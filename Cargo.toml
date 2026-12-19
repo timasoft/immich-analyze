@@ -34,10 +34,6 @@ uuid = { version = "1.23", features = ["serde"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-immich-analyze = { path = ".", features = ["test"] }
-
-[features]
-test = []
 
 [lints.clippy]
 cargo = { level = "warn", priority = -1 }

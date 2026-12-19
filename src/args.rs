@@ -138,6 +138,10 @@ pub struct Args {
     /// Maximum number of concurrent requests
     #[arg(long, default_value_t = 4)]
     pub max_concurrent: usize,
+    /// Maximum number of jobs queued for the shared worker (0 = unbounded).
+    /// API requests that do not fit return 429.
+    #[arg(long, default_value_t = 100)]
+    pub queue_capacity: usize,
     /// Host availability check interval in seconds
     #[arg(long, default_value_t = 60)]
     pub unavailable_duration: u64,
