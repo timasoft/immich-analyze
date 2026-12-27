@@ -197,6 +197,7 @@ fn openai_compatible_interfaces_compare_model_names_verbatim() {
     ));
     assert!(!is_model_served(Interface::Llamacpp, "llava", &available));
     assert!(!is_model_served(Interface::OpenRouter, "llava", &available));
+    assert!(!is_model_served(Interface::Mistral, "llava", &available));
 }
 
 #[test]

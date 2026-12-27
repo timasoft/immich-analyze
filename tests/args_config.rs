@@ -92,6 +92,14 @@ fn openrouter_defaults_to_their_own_host() {
 }
 
 #[test]
+fn mistral_defaults_to_their_own_host() {
+    let args = parse(&["--interface", "mistral"]);
+
+    assert_eq!(args.interface, Interface::Mistral);
+    assert_eq!(args.hosts, ["https://api.mistral.ai"]);
+}
+
+#[test]
 fn mutually_exclusive_flags_are_rejected() {
     assert!(try_parse(&["--preserve-human", "--disable-ai-wrapper"]).is_err());
 }

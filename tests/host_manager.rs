@@ -35,6 +35,7 @@ fn model_lists_are_read_from_the_interface_specific_field() {
         Interface::OpenRouter.model_names(&openai),
         ["vendor/qwen3-vl"]
     );
+    assert_eq!(Interface::Mistral.model_names(&openai), ["vendor/qwen3-vl"]);
     assert_eq!(
         Interface::Ollama.model_names(&json!({})),
         [] as [std::string::String; 0]
@@ -44,35 +45,73 @@ fn model_lists_are_read_from_the_interface_specific_field() {
 #[test]
 fn responses_are_read_from_the_interface_specific_field() {
     assert_eq!(
-        Interface::Ollama.parse_response(&json!({"message": {"content": " a cat "}})),
+        Interface::Ollama
+            .parse_response(&json!({"message": {"content": " a cat "}}))
+            .as_deref(),
         Some(" a cat ")
     );
     assert_eq!(
         Interface::Llamacpp
-            .parse_response(&json!({"choices": [{"message": {"content": " a dog "}}]})),
+            .parse_response(&json!({"choices": [{"message": {"content": " a dog "}}]}))
+            .as_deref(),
         Some(" a dog ")
+    );
+    assert_eq!(
+        Interface::Mistral
+            .parse_response(&json!({"choices": [{"message": {"content": " a fox "}}]}))
+            .as_deref(),
+        Some(" a fox ")
+    );
+}
+
+#[test]
+fn mistral_concatenates_text_chunks_and_ignores_other_chunks() {
+    let response = json!({
+        "choices": [{
+            "message": {
+                "content": [
+                    {"type": "text", "text": "a "},
+                    {"type": "thinking", "thinking": "ignored"},
+                    {"type": "text", "text": "bird"}
+                ]
+            }
+        }]
+    });
+
+    assert_eq!(
+        Interface::Mistral.parse_response(&response).as_deref(),
+        Some("a bird")
     );
 }
 
 #[test]
 fn unusable_responses_yield_no_content() {
-    assert_eq!(Interface::Ollama.parse_response(&json!({})), None);
     assert_eq!(
-        Interface::Ollama.parse_response(&json!({"message": {"content": 42_i32}})),
+        Interface::Ollama.parse_response(&json!({})).as_deref(),
         None
     );
     assert_eq!(
-        Interface::Llamacpp.parse_response(&json!({"choices": []})),
+        Interface::Ollama
+            .parse_response(&json!({"message": {"content": 42_i32}}))
+            .as_deref(),
         None
     );
     assert_eq!(
-        Interface::Llamacpp.parse_response(&json!({"choices": [{"message": {}}]})),
+        Interface::Llamacpp
+            .parse_response(&json!({"choices": []}))
+            .as_deref(),
+        None
+    );
+    assert_eq!(
+        Interface::Llamacpp
+            .parse_response(&json!({"choices": [{"message": {}}]}))
+            .as_deref(),
         None
     );
 }
 
 #[test]
-fn only_openrouter_reports_permanent_content_policy_blocks() {
+fn only_openrouter_and_mistral_report_permanent_content_policy_blocks() {
     let blocked = json!({"error": {"code": 400_i32, "message": "PROHIBITED_CONTENT"}});
 
     assert_eq!(
@@ -90,6 +129,18 @@ fn only_openrouter_reports_permanent_content_policy_blocks() {
     assert_eq!(
         Interface::OpenRouter
             .permanent_rejection_message(&json!({"error": {"message": "  blocked content  "}}))
+            .as_deref(),
+        Some("blocked content")
+    );
+    assert_eq!(
+        Interface::Mistral
+            .permanent_rejection_message(&json!({"message": "  PROHIBITED_CONTENT  "}))
+            .as_deref(),
+        Some("PROHIBITED_CONTENT")
+    );
+    assert_eq!(
+        Interface::Mistral
+            .permanent_rejection_message(&json!({"error": {"message": "blocked content"}}))
             .as_deref(),
         Some("blocked content")
     );

@@ -4,7 +4,7 @@ AI-powered image description generator for Immich photo management system
 
 ## Overview
 
-Immich Analyze automatically generates detailed descriptions for images in your Immich library using AI vision models via **Ollama**, **llama.cpp server**, or **OpenRouter**. This enhances search capabilities and organization by providing semantic understanding of image content.
+Immich Analyze automatically generates detailed descriptions for images in your Immich library using AI vision models via **Ollama**, **llama.cpp server**, **OpenRouter**, or **Mistral**. This enhances search capabilities and organization by providing semantic understanding of image content.
 
 The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY`; supports multiple comma-separated keys for multi-user setups)
 
@@ -12,7 +12,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 
 ## Features
 
-- AI-powered image analysis using Ollama, llama.cpp server, or OpenRouter with vision-capable models
+- AI-powered image analysis using Ollama, llama.cpp server, OpenRouter, or Mistral with vision-capable models
 - Multiple operation modes: on-demand HTTP API, batch processing, API monitoring, or any combination of these
 - Multi-host support with automatic failover for AI service endpoints
 - Immich API integration
@@ -32,7 +32,8 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - AI service running a vision-capable model:
   - **Ollama** server (e.g., `qwen3-vl:4b-thinking-q4_K_M`), OR
   - **llama.cpp server** with OpenAI-compatible API endpoint, OR
-  - **OpenRouter** cloud API (OpenAI-compatible endpoint)
+  - **OpenRouter** cloud API (OpenAI-compatible endpoint), OR
+  - **Mistral** cloud API (OpenAI-compatible endpoint)
 
 ## Installation
 
@@ -71,7 +72,7 @@ services:
       - .env
     environment:
       # AI service configuration
-      - IMMICH_ANALYZE_INTERFACE=ollama  # or "llamacpp" or "openrouter"
+      - IMMICH_ANALYZE_INTERFACE=ollama  # or "llamacpp", "openrouter", or "mistral"
       - IMMICH_ANALYZE_HOSTS=http://ollama:11434
       # For llama.cpp server with authentication:
       # - IMMICH_ANALYZE_INTERFACE=llamacpp
@@ -80,6 +81,9 @@ services:
       # For OpenRouter (host defaults to https://openrouter.ai/api):
       # - IMMICH_ANALYZE_INTERFACE=openrouter
       # - IMMICH_ANALYZE_API_KEY=sk-or-xxx
+      # For Mistral (host defaults to https://api.mistral.ai):
+      # - IMMICH_ANALYZE_INTERFACE=mistral
+      # - IMMICH_ANALYZE_API_KEY=your-mistral-api-key
       # Or use multiple hosts with automatic failover:
       # - IMMICH_ANALYZE_HOSTS=http://primary:11434,http://backup:11434
     depends_on:
@@ -90,11 +94,12 @@ services:
 **Important notes about configuration:**
 
 - You must provide API credentials (`IMMICH_API_URL`, `IMMICH_API_KEY`) for Immich API access
-- The `ollama` service is **optional** - you can remove it and use an external Ollama, llama.cpp server, or OpenRouter instead
-- Set `IMMICH_ANALYZE_INTERFACE` to `ollama` (default), `llamacpp`, or `openrouter` depending on your backend
+- The `ollama` service is **optional** - you can remove it and use an external Ollama, llama.cpp server, OpenRouter, or Mistral instead
+- Set `IMMICH_ANALYZE_INTERFACE` to `ollama` (default), `llamacpp`, `openrouter`, or `mistral` depending on your backend
 - If using external service, modify `IMMICH_ANALYZE_HOSTS` to point to your server(s)
 - For llama.cpp server, provide `IMMICH_ANALYZE_API_KEY` if authentication is enabled
 - For OpenRouter, provide `IMMICH_ANALYZE_API_KEY` (starts with `sk-or-`); the host defaults to `https://openrouter.ai/api`
+- For Mistral, provide `IMMICH_ANALYZE_API_KEY`; the host defaults to `https://api.mistral.ai`
 - After adding the Ollama service, you need to pull the model manually by executing:
   ```bash
   docker exec -it ollama ollama pull qwen3-vl:4b-thinking-q4_K_M
@@ -198,6 +203,10 @@ All settings and behavior notes are listed in [docs/configuration.md](docs/confi
 ### For OpenRouter:
 - Any vision-capable model available on OpenRouter
 - The host defaults to `https://openrouter.ai/api`; supply your API key via `IMMICH_ANALYZE_API_KEY` or `--api-key`
+
+### For Mistral:
+- Any vision-capable model available on Mistral
+- The host defaults to `https://api.mistral.ai`; supply your API key via `IMMICH_ANALYZE_API_KEY` or `--api-key`
 
 Install Ollama models using:
 ```bash

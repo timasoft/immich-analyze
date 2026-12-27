@@ -2,7 +2,7 @@
 
 //! `immich_analyze` is the library behind the `immich-analyze` binary: it generates image
 //! descriptions for [Immich](https://immich.app) with a vision-language model served by Ollama,
-//! llama.cpp, or `OpenRouter`, and writes them back through the Immich REST API.
+//! llama.cpp, `OpenRouter`, or Mistral, and writes them back through the Immich REST API.
 //!
 //! Analysis of a single asset runs through [`utils::check_overwrite_policy`], which decides
 //! whether it should be analyzed at all; [`prompt_enricher::enrich_prompt_if_needed`], which
