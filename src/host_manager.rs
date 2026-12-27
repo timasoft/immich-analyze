@@ -11,6 +11,7 @@ use log::{debug, error, info, warn};
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     num::NonZeroU32,
     sync::{Arc, Mutex},
@@ -31,7 +32,7 @@ impl Interface {
     pub const fn endpoint(self) -> &'static str {
         match self {
             Self::Ollama => "/api/chat",
-            Self::Llamacpp | Self::OpenRouter => "/v1/chat/completions",
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => "/v1/chat/completions",
         }
     }
 
@@ -41,7 +42,7 @@ impl Interface {
     pub const fn models_list_endpoint(self) -> &'static str {
         match self {
             Self::Ollama => "/api/tags",
-            Self::Llamacpp | Self::OpenRouter => "/v1/models",
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => "/v1/models",
         }
     }
 
@@ -51,7 +52,7 @@ impl Interface {
     pub const fn supports_bearer_auth(self) -> bool {
         match self {
             Self::Ollama => false,
-            Self::Llamacpp | Self::OpenRouter => true,
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => true,
         }
     }
 
@@ -60,7 +61,7 @@ impl Interface {
     #[must_use]
     pub const fn supports_completion_fallback(self) -> bool {
         match self {
-            Self::Ollama | Self::OpenRouter => false,
+            Self::Ollama | Self::OpenRouter | Self::Mistral => false,
             Self::Llamacpp => true,
         }
     }
@@ -72,7 +73,7 @@ impl Interface {
     pub const fn ollama_tag_semantics(self) -> bool {
         match self {
             Self::Ollama => true,
-            Self::Llamacpp | Self::OpenRouter => false,
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => false,
         }
     }
 
@@ -80,20 +81,28 @@ impl Interface {
     /// content-policy rejection for this interface. Only messages that positively signal
     /// a content-policy block qualify; transient and unknown messages do not.
     pub fn permanent_rejection_message(self, json_value: &Value) -> Option<String> {
-        match self {
-            Self::Ollama | Self::Llamacpp => None,
+        let message = match self {
+            Self::Ollama | Self::Llamacpp => return None,
             Self::OpenRouter => {
                 let error = json_value.get("error")?;
-                let message = match error {
-                    Value::String(msg) => Some(msg.as_str()),
-                    Value::Object(_) => error.get("message").and_then(Value::as_str),
-                    _ => None,
-                }?;
-                let trimmed = message.trim();
-                (classify_provider_message(trimmed) == ProviderMessageClass::ContentPolicyBlock)
-                    .then(|| trimmed.to_owned())
+                match error {
+                    Value::String(msg) => msg.as_str(),
+                    Value::Object(_) => error.get("message").and_then(Value::as_str)?,
+                    _ => return None,
+                }
             }
-        }
+            Self::Mistral => json_value
+                .get("message")
+                .or_else(|| {
+                    json_value
+                        .get("error")
+                        .and_then(|error| error.get("message"))
+                })
+                .and_then(Value::as_str)?,
+        };
+        let trimmed = message.trim();
+        (classify_provider_message(trimmed) == ProviderMessageClass::ContentPolicyBlock)
+            .then(|| trimmed.to_owned())
     }
 
     /// Builds the minimal test completion request body for the given interface.
@@ -110,7 +119,7 @@ impl Interface {
                 ],
                 "stream": false,
             }),
-            Self::Llamacpp | Self::OpenRouter => serde_json::json!({
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => serde_json::json!({
                 "model": model_name,
                 "messages": [
                     {
@@ -137,7 +146,7 @@ impl Interface {
                         .map(str::to_owned)
                         .collect()
                 }),
-            Self::Llamacpp | Self::OpenRouter => json_value
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => json_value
                 .get("data")
                 .and_then(Value::as_array)
                 .map_or_else(Vec::new, |models| {
@@ -152,19 +161,17 @@ impl Interface {
 
     /// Parses the response JSON and extracts the content string for the given interface.
     #[must_use]
-    pub fn parse_response(self, json_value: &Value) -> Option<&str> {
+    pub fn parse_response(self, json_value: &Value) -> Option<Cow<'_, str>> {
         match self {
             Self::Ollama => json_value
                 .get("message")
                 .and_then(|msg| msg.get("content"))
-                .and_then(|content| content.as_str()),
-            Self::Llamacpp | Self::OpenRouter => json_value
-                .get("choices")
-                .and_then(|choices| choices.as_array())
-                .and_then(|choices| choices.first())
-                .and_then(|choice| choice.get("message"))
-                .and_then(|msg| msg.get("content"))
-                .and_then(|content| content.as_str()),
+                .and_then(Value::as_str)
+                .map(Cow::Borrowed),
+            Self::Llamacpp | Self::OpenRouter => chat_completion_content(json_value)
+                .and_then(Value::as_str)
+                .map(Cow::Borrowed),
+            Self::Mistral => chat_completion_content(json_value).and_then(parse_mistral_content),
         }
     }
 
@@ -183,7 +190,7 @@ impl Interface {
                 ],
                 "stream": false,
             }),
-            Self::Llamacpp | Self::OpenRouter => serde_json::json!({
+            Self::Llamacpp | Self::OpenRouter | Self::Mistral => serde_json::json!({
                 "model": model_name,
                 "messages": [
                     {
@@ -211,7 +218,7 @@ impl Interface {
     #[must_use]
     pub fn additional_headers(self) -> Option<Vec<(&'static str, HeaderValue)>> {
         match self {
-            Self::Ollama | Self::Llamacpp => None,
+            Self::Ollama | Self::Llamacpp | Self::Mistral => None,
             Self::OpenRouter => Some(vec![
                 (
                     "HTTP-Referer",
@@ -224,6 +231,33 @@ impl Interface {
             ]),
         }
     }
+}
+
+fn chat_completion_content(json_value: &Value) -> Option<&Value> {
+    json_value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+}
+
+fn parse_mistral_content(content: &Value) -> Option<Cow<'_, str>> {
+    if let Some(text) = content.as_str() {
+        return Some(Cow::Borrowed(text));
+    }
+    let chunks = content.as_array()?;
+    let mut text = String::new();
+    let mut found = false;
+    for chunk in chunks {
+        if chunk.get("type").and_then(Value::as_str) == Some("text")
+            && let Some(part) = chunk.get("text").and_then(Value::as_str)
+        {
+            text.push_str(part);
+            found = true;
+        }
+    }
+    found.then_some(Cow::Owned(text))
 }
 
 enum HostCheck {

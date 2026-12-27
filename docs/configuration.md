@@ -15,9 +15,9 @@ Reference for environment variables, command line arguments, and behavior settin
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `IMMICH_ANALYZE_INTERFACE` | AI service interface type (`ollama`, `llamacpp`, or `openrouter`) | `ollama` |
-| `IMMICH_ANALYZE_HOSTS` | Comma-separated AI service host URLs | `http://localhost:11434` (`https://openrouter.ai/api` on `openrouter`) |
-| `IMMICH_ANALYZE_API_KEY` | API key for llama.cpp server or OpenRouter authentication | *(none)* |
+| `IMMICH_ANALYZE_INTERFACE` | AI service interface type (`ollama`, `llamacpp`, `openrouter`, or `mistral`) | `ollama` |
+| `IMMICH_ANALYZE_HOSTS` | Comma-separated AI service host URLs | `http://localhost:11434` (`https://openrouter.ai/api` on `openrouter`, `https://api.mistral.ai` on `mistral`) |
+| `IMMICH_ANALYZE_API_KEY` | API key for llama.cpp server, OpenRouter, or Mistral authentication | *(none)* |
 | `IMMICH_ANALYZE_MODEL_NAME` | Model name for image analysis | `qwen3-vl:4b-thinking-q4_K_M` |
 | `IMMICH_ANALYZE_PROMPT` | Prompt for generating image descriptions | *See below* |
 | `IMMICH_ANALYZE_ENRICH_PROMPT` | Enable prompt enrichment with asset metadata | `false` |
@@ -99,11 +99,11 @@ Options:
       --model-name <MODEL_NAME>
           Model name for image analysis [default: qwen3-vl:4b-thinking-q4_K_M]
       --interface <INTERFACE>
-          AI service interface type [default: ollama] [possible values: ollama, llamacpp, openrouter]
+          AI service interface type [default: ollama] [possible values: ollama, llamacpp, openrouter, mistral]
       --hosts <HOSTS>
-          Host URLs (Ollama, llama.cpp server, or OpenRouter) [default: http://localhost:11434]
+          Host URLs (Ollama, llama.cpp server, OpenRouter, or Mistral) [default: http://localhost:11434]
       --api-key <API_KEY>
-          API key for authentication (llama.cpp server or OpenRouter) [env: IMMICH_ANALYZE_API_KEY]
+          API key for authentication (llama.cpp server, OpenRouter, or Mistral) [env: IMMICH_ANALYZE_API_KEY]
       --no-preflight-model-check
           Disable the startup model existence check against the configured AI hosts
       --max-concurrent <MAX_CONCURRENT>

@@ -7,6 +7,7 @@ pub enum Interface {
     Ollama,
     Llamacpp,
     OpenRouter,
+    Mistral,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,16 +121,17 @@ pub struct Args {
     #[arg(long, value_enum, default_value = "ollama")]
     pub interface: Interface,
     #[expect(clippy::doc_markdown)]
-    /// Host URLs (Ollama, llama.cpp server, or OpenRouter)
+    /// Host URLs (Ollama, llama.cpp server, OpenRouter, or Mistral)
     #[arg(
         long,
         value_delimiter = ',',
         default_value = "http://localhost:11434",
-        default_value_if("interface", "openrouter", "https://openrouter.ai/api")
+        default_value_if("interface", "openrouter", "https://openrouter.ai/api"),
+        default_value_if("interface", "mistral", "https://api.mistral.ai")
     )]
     pub hosts: Vec<String>,
     #[expect(clippy::doc_markdown)]
-    /// API key for authentication (llama.cpp server or OpenRouter)
+    /// API key for authentication (llama.cpp server, OpenRouter, or Mistral)
     #[arg(long, env = "IMMICH_ANALYZE_API_KEY", hide_env_values = true)]
     pub api_key: Option<String>,
     /// Disable the startup model existence check against the configured AI hosts
